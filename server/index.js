@@ -213,7 +213,7 @@ app.get('/api/auth/github/callback', async (req, res) => {
     const sessionToken = signSessionToken(user.id);
     res.cookie(SESSION_COOKIE_NAME, sessionToken, getCookieOptions(7 * 24 * 60 * 60 * 1000));
 
-    return res.redirect(`${clientUrl}/`);
+    return res.redirect(`${clientUrl}/#token=${encodeURIComponent(sessionToken)}`);
   } catch (error) {
     console.error('[auth/github/callback] Error:', error);
     return res.redirect(

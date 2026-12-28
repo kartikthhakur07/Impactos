@@ -53,8 +53,17 @@ export function verifySessionToken(token) {
 
 export async function attachUser(req, _res, next) {
   try {
-    const cookies = parseCookies(req.headers.cookie);
-    const token = cookies[SESSION_COOKIE_NAME];
+    let token = null;
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Bearer ')) {
+      token = authHeader.slice(7).trim();
+    }
+
+    if (!token) {
+      const cookies = parseCookies(req.headers.cookie);
+      token = cookies[SESSION_COOKIE_NAME];
+    }
+
     const userId = verifySessionToken(token);
     if (!userId) {
       req.user = null;

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { apiFetch, apiUrl } from './api.js';
+import { apiFetch, apiUrl, setAuthToken } from './api.js';
 import VivaPanel from './components/VivaPanel.jsx';
 import ImprovementsPanel from './components/ImprovementsPanel.jsx';
 import ProfilePanel from './components/ProfilePanel.jsx';
@@ -83,6 +83,12 @@ export default function App() {
   }
 
   async function checkAuth() {
+    if (window.location.hash.startsWith('#token=')) {
+      const token = decodeURIComponent(window.location.hash.slice(7));
+      setAuthToken(token);
+      window.history.replaceState({}, '', window.location.pathname + window.location.search);
+    }
+
     const params = new URLSearchParams(window.location.search);
     const authError = params.get('authError') || '';
     if (authError) {
@@ -121,6 +127,7 @@ export default function App() {
 
   async function handleLogout() {
     await apiFetch('/api/auth/logout', { method: 'POST' });
+    setAuthToken('');
     setAuth({ status: 'ready', user: null, error: '' });
     setMyRepos({ status: 'idle', repos: [], error: '' });
     setView('analyze');
