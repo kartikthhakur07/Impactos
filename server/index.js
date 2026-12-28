@@ -259,6 +259,9 @@ app.get('/api/github/my-repos', requireAuth, async (req, res) => {
     return res.json({ repos: publicRepos });
   } catch (error) {
     if (error instanceof AppError) {
+      if (error.statusCode >= 500) {
+        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+      }
       return res.status(error.statusCode).json({ error: error.message });
     }
     console.error('[github/my-repos] Error:', error);
@@ -291,6 +294,9 @@ app.delete('/api/profile/projects/:id', requireAuth, async (req, res) => {
     return res.json({ ok: true, deleted });
   } catch (error) {
     if (error instanceof AppError) {
+      if (error.statusCode >= 500) {
+        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+      }
       return res.status(error.statusCode).json({ error: error.message });
     }
     console.error('[profile/delete] Error:', error);
@@ -391,6 +397,9 @@ app.post('/api/analyze', async (req, res) => {
     });
   } catch (error) {
     if (error instanceof AppError) {
+      if (error.statusCode >= 500) {
+        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+      }
       return res.status(error.statusCode).json({ error: error.message });
     }
     console.error('[analyze] Unexpected error:', error);
@@ -432,6 +441,9 @@ app.post('/api/viva/start', async (req, res) => {
     return res.json({ session });
   } catch (error) {
     if (error instanceof AppError) {
+      if (error.statusCode >= 500) {
+        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+      }
       return res.status(error.statusCode).json({ error: error.message });
     }
     console.error('[viva/start] Unexpected error:', error);
@@ -508,6 +520,9 @@ app.post('/api/viva/:id/answer', async (req, res) => {
     return res.json({ session: updated, evaluation });
   } catch (error) {
     if (error instanceof AppError) {
+      if (error.statusCode >= 500) {
+        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+      }
       return res.status(error.statusCode).json({ error: error.message });
     }
     console.error('[viva/answer] Unexpected error:', error);
@@ -547,6 +562,9 @@ app.post('/api/viva/:id/disagree', async (req, res) => {
     return res.json({ session: updated });
   } catch (error) {
     if (error instanceof AppError) {
+      if (error.statusCode >= 500) {
+        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+      }
       return res.status(error.statusCode).json({ error: error.message });
     }
     console.error('[viva/disagree] Unexpected error:', error);
@@ -576,6 +594,9 @@ app.post('/api/viva/:id/finish', async (req, res) => {
     return res.json({ session: updated });
   } catch (error) {
     if (error instanceof AppError) {
+      if (error.statusCode >= 500) {
+        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+      }
       return res.status(error.statusCode).json({ error: error.message });
     }
     console.error('[viva/finish] Unexpected error:', error);
@@ -631,6 +652,9 @@ app.post('/api/improvements/generate', async (req, res) => {
     return res.json({ plan });
   } catch (error) {
     if (error instanceof AppError) {
+      if (error.statusCode >= 500) {
+        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+      }
       return res.status(error.statusCode).json({ error: error.message });
     }
     console.error('[improvements/generate] Unexpected error:', error);
@@ -690,6 +714,9 @@ app.post('/api/improvements/:id/recheck', async (req, res) => {
     });
   } catch (error) {
     if (error instanceof AppError) {
+      if (error.statusCode >= 500) {
+        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+      }
       return res.status(error.statusCode).json({ error: error.message });
     }
     console.error('[improvements/recheck] Unexpected error:', error);
@@ -729,6 +756,9 @@ app.post('/api/improvements/:id/disagree', async (req, res) => {
     return res.json({ plan: updated });
   } catch (error) {
     if (error instanceof AppError) {
+      if (error.statusCode >= 500) {
+        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+      }
       return res.status(error.statusCode).json({ error: error.message });
     }
     console.error('[improvements/disagree] Unexpected error:', error);
@@ -827,6 +857,9 @@ app.post('/api/planner/create', requireAuth, async (req, res) => {
     return res.json(created);
   } catch (error) {
     if (error instanceof AppError) {
+      if (error.statusCode >= 500) {
+        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+      }
       return res.status(error.statusCode).json({ error: error.message });
     }
     console.error('[planner/create] Error:', error);
@@ -856,6 +889,9 @@ app.patch('/api/planner/tasks/:id', requireAuth, async (req, res) => {
     return res.json({ task: result.task });
   } catch (error) {
     if (error instanceof AppError) {
+      if (error.statusCode >= 500) {
+        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+      }
       return res.status(error.statusCode).json({ error: error.message });
     }
     console.error('[planner/task/patch] Error:', error);
@@ -877,6 +913,9 @@ app.delete('/api/planner/tasks/:id', requireAuth, async (req, res) => {
     return res.json({ ok: true });
   } catch (error) {
     if (error instanceof AppError) {
+      if (error.statusCode >= 500) {
+        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+      }
       return res.status(error.statusCode).json({ error: error.message });
     }
     console.error('[planner/task/delete] Error:', error);
@@ -907,6 +946,9 @@ app.put('/api/reminders/settings', requireAuth, async (req, res) => {
     return res.json({ settings });
   } catch (error) {
     if (error instanceof AppError) {
+      if (error.statusCode >= 500) {
+        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+      }
       return res.status(error.statusCode).json({ error: error.message });
     }
     console.error('[reminders/settings] Error:', error);

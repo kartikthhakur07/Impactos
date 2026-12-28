@@ -27,13 +27,14 @@ function validateSectionItems(items, sectionName, requiredFields, validPathsSet)
       assertNonEmptyString(item[field], `${sectionName}.${field}`);
     }
 
-    const citedFile = item.file.trim();
+    const citedFile = item.file.trim().replace(/^\.?\//, '');
     if (!validPathsSet.has(citedFile)) {
       throw new AppError(
         `AI reply cited a file that does not exist in the repository ("${citedFile}"). Please try again.`,
         502
       );
     }
+    item.file = citedFile;
   }
 }
 
