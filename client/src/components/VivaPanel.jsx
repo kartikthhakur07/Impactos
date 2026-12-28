@@ -1,4 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+
+function getSpeechRecognitionCtor() {
+  if (typeof window === 'undefined') return null;
+  return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+}
 
 export default function VivaPanel({ session: initialSession, onExit, onOpenImprovements }) {
   const [session, setSession] = useState(initialSession);
@@ -10,12 +15,144 @@ export default function VivaPanel({ session: initialSession, onExit, onOpenImpro
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  const speechSupported =
+    typeof window !== 'undefined' &&
+    'speechSynthesis' in window &&
+    Boolean(getSpeechRecognitionCtor());
+
+  const [voiceMode, setVoiceMode] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState('idle'); // idle | speaking | listening
+  const [voiceNotice, setVoiceNotice] = useState('');
+  const recognitionRef = useRef(null);
+
   const questions = session.questions || [];
   const answers = session.answers || [];
   const currentQuestion = questions[currentIndex];
   const currentAnswer = currentQuestion
     ? answers.find((a) => a.questionId === currentQuestion.id)
     : null;
+
+  const isFollowUpActive = Boolean(
+    currentAnswer && currentAnswer.followUpQuestion && !currentAnswer.followUpAnswer
+  );
+
+  function stopVoiceActivity() {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+      } catch {
+        // Ignore stop errors if already stopped.
+      }
+      recognitionRef.current = null;
+    }
+    setVoiceStatus('idle');
+  }
+
+  function startListening(targetIsFollowUp) {
+    const SpeechRec = getSpeechRecognitionCtor();
+    if (!SpeechRec) {
+      setVoiceMode(false);
+      setVoiceNotice('Voice recognition is not supported in this browser — using typing mode.');
+      return;
+    }
+
+    const recognition = new SpeechRec();
+    recognition.lang = 'en-IN';
+    recognition.continuous = true;
+    recognition.interimResults = true;
+
+    let finalTranscript = '';
+
+    recognition.onstart = () => {
+      setVoiceStatus('listening');
+      setVoiceNotice('Listening (en-IN)... Speak your answer, then click Done.');
+    };
+
+    recognition.onresult = (event) => {
+      let interim = '';
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const transcript = event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          finalTranscript += `${transcript} `;
+        } else {
+          interim += transcript;
+        }
+      }
+
+      const combined = `${finalTranscript}${interim}`.trim();
+      if (targetIsFollowUp) {
+        setFollowUpText(combined);
+      } else {
+        setAnswerText(combined);
+      }
+    };
+
+    recognition.onerror = (event) => {
+      if (event.error === 'not-allowed' || event.error === 'service-not-allowed' || event.error === 'audio-capture') {
+        stopVoiceActivity();
+        setVoiceMode(false);
+        setVoiceNotice('Microphone access was denied or unavailable. Switched to typing mode.');
+        return;
+      }
+      if (event.error !== 'aborted' && event.error !== 'no-speech') {
+        setVoiceNotice(`Mic error (${event.error}). You can edit or type your answer below.`);
+      }
+    };
+
+    recognition.onend = () => {
+      setVoiceStatus('idle');
+      recognitionRef.current = null;
+    };
+
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+    } catch {
+      stopVoiceActivity();
+      setVoiceMode(false);
+      setVoiceNotice('Could not start microphone. Switched to typing mode.');
+    }
+  }
+
+  function speakThenListen(textToSpeak, targetIsFollowUp) {
+    if (!speechSupported || !textToSpeak) return;
+
+    stopVoiceActivity();
+    setVoiceStatus('speaking');
+    setVoiceNotice('Speaking question (en-IN)...');
+
+    const utterance = new SpeechSynthesisUtterance(textToSpeak);
+    utterance.lang = 'en-IN';
+    utterance.onend = () => {
+      startListening(targetIsFollowUp);
+    };
+    utterance.onerror = () => {
+      setVoiceStatus('idle');
+      setVoiceNotice('Could not play speech. You can type your answer below.');
+    };
+
+    window.speechSynthesis.speak(utterance);
+  }
+
+  useEffect(() => {
+    return () => {
+      stopVoiceActivity();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!voiceMode || !currentQuestion || session.status === 'completed') return;
+
+    if (!currentAnswer) {
+      speakThenListen(currentQuestion.question, false);
+    } else if (isFollowUpActive) {
+      speakThenListen(currentAnswer.followUpQuestion, true);
+    }
+  }, [voiceMode, currentIndex, isFollowUpActive, session.status]);
 
   if (session.status === 'completed' && session.final_report) {
     const report = session.final_report;
@@ -123,9 +260,10 @@ export default function VivaPanel({ session: initialSession, onExit, onOpenImpro
   }
 
   async function submitAnswer(isFollowUp) {
+    stopVoiceActivity();
     const text = isFollowUp ? followUpText : answerText;
     if (!text.trim()) {
-      setError('Please type an answer before submitting.');
+      setError('Please type or speak an answer before submitting.');
       return;
     }
 
@@ -189,6 +327,7 @@ export default function VivaPanel({ session: initialSession, onExit, onOpenImpro
   }
 
   async function finishViva() {
+    stopVoiceActivity();
     setLoading(true);
     setError('');
     try {
@@ -208,12 +347,35 @@ export default function VivaPanel({ session: initialSession, onExit, onOpenImpro
   }
 
   function goToNext() {
+    stopVoiceActivity();
     setError('');
+    setVoiceNotice('');
     setDisputeOpen(false);
     setDisputeReason('');
     setAnswerText('');
     setFollowUpText('');
     setCurrentIndex((prev) => Math.min(prev + 1, questions.length - 1));
+  }
+
+  function toggleVoiceMode() {
+    if (!speechSupported) {
+      setVoiceNotice('Voice mode is not supported in this browser — using typing mode.');
+      return;
+    }
+
+    if (voiceMode) {
+      stopVoiceActivity();
+      setVoiceMode(false);
+      setVoiceNotice('Voice mode off. Using typing mode.');
+    } else {
+      setVoiceNotice('');
+      setVoiceMode(true);
+    }
+  }
+
+  function handleRepeat() {
+    const text = isFollowUpActive ? currentAnswer.followUpQuestion : currentQuestion.question;
+    speakThenListen(text, isFollowUpActive);
   }
 
   const isLastQuestion = currentIndex === questions.length - 1;
@@ -228,10 +390,57 @@ export default function VivaPanel({ session: initialSession, onExit, onOpenImpro
           </p>
           <h2 className="section-title">{currentQuestion.question}</h2>
         </div>
-        <button type="button" className="status-link" onClick={onExit}>
-          Exit viva
-        </button>
+        <div className="viva-actions">
+          <button
+            type="button"
+            className="button-secondary"
+            onClick={toggleVoiceMode}
+            disabled={!speechSupported}
+          >
+            {voiceMode ? 'Voice mode: On (en-IN)' : 'Voice mode: Off'}
+          </button>
+          <button
+            type="button"
+            className="status-link"
+            onClick={() => {
+              stopVoiceActivity();
+              onExit();
+            }}
+          >
+            Exit viva
+          </button>
+        </div>
       </div>
+
+      {!speechSupported && (
+        <p className="state-message state-empty">
+          Voice mode is not supported in this browser — using typing mode.
+        </p>
+      )}
+      {voiceNotice && <p className="state-message state-loading">{voiceNotice}</p>}
+
+      {voiceMode && (!currentAnswer || isFollowUpActive) && (
+        <div className="voice-controls">
+          <button
+            type="button"
+            className="button-secondary"
+            disabled={voiceStatus !== 'listening'}
+            onClick={() => {
+              stopVoiceActivity();
+              setVoiceNotice('Mic stopped. Review or edit your answer below before submitting.');
+            }}
+          >
+            Done
+          </button>
+          <button
+            type="button"
+            className="button-secondary"
+            onClick={handleRepeat}
+          >
+            Repeat
+          </button>
+        </div>
+      )}
 
       <div className="code-block-wrap">
         <div className="code-block-header">
@@ -245,7 +454,7 @@ export default function VivaPanel({ session: initialSession, onExit, onOpenImpro
       {!currentAnswer && (
         <div className="viva-form">
           <label className="label" htmlFor="viva-answer">
-            Your answer
+            Your answer (graded on knowledge only)
           </label>
           <textarea
             id="viva-answer"
@@ -284,7 +493,7 @@ export default function VivaPanel({ session: initialSession, onExit, onOpenImpro
           </div>
           <p className="section-body">{currentAnswer.feedback}</p>
 
-          {currentAnswer.followUpQuestion && !currentAnswer.followUpAnswer && (
+          {isFollowUpActive && (
             <div className="viva-followup">
               <p className="label">Follow-up question</p>
               <p className="section-body">{currentAnswer.followUpQuestion}</p>

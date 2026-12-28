@@ -482,3 +482,9 @@ code {
 .status-danger {
   color: var(--error);
 }
+
+.voice-controls {
+  display: flex;
+  gap: 0.625rem;
+  margin: 0.5rem 0 1rem;
+}
