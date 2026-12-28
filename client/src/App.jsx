@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import VivaPanel from './components/VivaPanel.jsx';
 import ImprovementsPanel from './components/ImprovementsPanel.jsx';
+import ProfilePanel from './components/ProfilePanel.jsx';
 
 function parseGitHubRepoUrl(raw) {
   const trimmed = raw.trim();
@@ -52,6 +53,9 @@ function formatSkippedList(skipped) {
 
 export default function App() {
   const [repoUrl, setRepoUrl] = useState('');
+  const [view, setView] = useState('analyze');
+  const [auth, setAuth] = useState({ status: 'loading', user: null, error: '' });
+  const [myRepos, setMyRepos] = useState({ status: 'idle', repos: [], error: '' });
   const [analyzeState, setAnalyzeState] = useState({ status: 'empty', data: null, error: '' });
   const [vivaState, setVivaState] = useState({ status: 'idle', session: null, error: '' });
   const [impState, setImpState] = useState({ status: 'idle', plan: null, error: '' });
@@ -75,8 +79,53 @@ export default function App() {
     }
   }
 
+  async function checkAuth() {
+    const params = new URLSearchParams(window.location.search);
+    const authError = params.get('authError') || '';
+    if (authError) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+
+    try {
+      const res = await fetch('/api/auth/me');
+      const data = await res.json();
+      setAuth({ status: 'ready', user: data.user || null, error: authError });
+      if (data.user) {
+        loadMyRepos();
+      }
+    } catch {
+      setAuth({ status: 'ready', user: null, error: authError });
+    }
+  }
+
+  async function loadMyRepos() {
+    setMyRepos({ status: 'loading', repos: [], error: '' });
+    try {
+      const res = await fetch('/api/github/my-repos');
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.error || 'Could not load your repositories.');
+      }
+      setMyRepos({ status: 'ready', repos: data.repos || [], error: '' });
+    } catch (err) {
+      setMyRepos({
+        status: 'error',
+        repos: [],
+        error: err.message || 'Could not load your repositories.',
+      });
+    }
+  }
+
+  async function handleLogout() {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    setAuth({ status: 'ready', user: null, error: '' });
+    setMyRepos({ status: 'idle', repos: [], error: '' });
+    setView('analyze');
+  }
+
   useEffect(() => {
     checkHealth();
+    checkAuth();
   }, []);
 
   async function handleSubmit(event) {
@@ -177,13 +226,94 @@ export default function App() {
   return (
     <div className="page">
       <main>
+        <nav className="topbar">
+          <span className="wordmark">Impactos</span>
+          <div className="topbar-actions">
+            {auth.user ? (
+              <>
+                <button
+                  type="button"
+                  className={`nav-link ${view === 'analyze' ? 'nav-active' : ''}`}
+                  onClick={() => setView('analyze')}
+                >
+                  Analyze
+                </button>
+                <button
+                  type="button"
+                  className={`nav-link ${view === 'profile' ? 'nav-active' : ''}`}
+                  onClick={() => setView('profile')}
+                >
+                  Profile
+                </button>
+                <span className="user-pill">@{auth.user.username}</span>
+                <button type="button" className="status-link" onClick={handleLogout}>
+                  Logout
+                </button>
+              </>
+            ) : (
+              <a className="button-secondary link-button" href="/api/auth/github">
+                Sign in with GitHub
+              </a>
+            )}
+          </div>
+        </nav>
+
+        {auth.error && (
+          <p className="state-message state-error" role="alert">
+            {auth.error}
+          </p>
+        )}
+
+        {view === 'profile' && auth.user ? (
+          <ProfilePanel
+            user={auth.user}
+            onSelectRepoUrl={(url) => {
+              setRepoUrl(url);
+              setView('analyze');
+            }}
+          />
+        ) : (
+          <>
         <header className="header">
-          <p className="wordmark">Impactos</p>
           <h1 className="title">Understand, explain, and improve your project.</h1>
           <p className="subtitle">
             Paste a public GitHub repository link to analyze its architecture, concepts, and weak points.
           </p>
         </header>
+
+        {auth.user && (
+          <div className="repo-picker">
+            <label className="label" htmlFor="my-repos-select">
+              Pick from your public GitHub repositories
+            </label>
+            {myRepos.status === 'loading' && (
+              <p className="state-message state-loading">Loading your public repositories...</p>
+            )}
+            {myRepos.status === 'error' && (
+              <p className="state-message state-error">{myRepos.error}</p>
+            )}
+            {myRepos.status === 'ready' && myRepos.repos.length === 0 && (
+              <p className="state-message state-empty">No public repositories found on your account.</p>
+            )}
+            {myRepos.status === 'ready' && myRepos.repos.length > 0 && (
+              <select
+                id="my-repos-select"
+                className="input"
+                defaultValue=""
+                onChange={(e) => {
+                  if (e.target.value) setRepoUrl(e.target.value);
+                }}
+              >
+                <option value="">Choose a repository...</option>
+                {myRepos.repos.map((r) => (
+                  <option key={r.id} value={r.url}>
+                    {r.fullName} {r.language ? `(${r.language})` : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        )}
 
         <form className="form" onSubmit={handleSubmit} noValidate>
           <label className="label" htmlFor="github-url">
@@ -391,6 +521,8 @@ export default function App() {
               )}
             </section>
           </article>
+        )}
+          </>
         )}
       </main>
 

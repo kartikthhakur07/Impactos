@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import express from 'express';
 import cors from 'cors';
 import {
@@ -14,7 +15,19 @@ import {
   getImprovementPlan,
   updateImprovementPlan,
   updateImprovementDisputes,
+  upsertGitHubUser,
+  upsertUserProject,
+  getUserProfileData,
+  deleteUserProject,
 } from './db.js';
+import {
+  SESSION_COOKIE_NAME,
+  OAUTH_STATE_COOKIE,
+  parseCookies,
+  signSessionToken,
+  attachUser,
+  requireAuth,
+} from './services/authService.js';
 import {
   AppError,
   parseGitHubUrl,
@@ -33,8 +46,25 @@ import { generateImprovements } from './services/improvementService.js';
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-app.use(cors());
+app.use(cors({ origin: true, credentials: true }));
 app.use(express.json());
+app.use(attachUser);
+
+function getClientUrl() {
+  return process.env.CLIENT_URL?.trim() || 'http://localhost:5173';
+}
+
+function getServerUrl() {
+  return process.env.SERVER_URL?.trim() || `http://localhost:${PORT}`;
+}
+
+function assertRowOwnership(row, req) {
+  if (row.user_id !== null && row.user_id !== undefined) {
+    if (!req.user || req.user.id !== row.user_id) {
+      throw new AppError('You do not have permission to access this resource.', 403);
+    }
+  }
+}
 
 app.get('/api/health', (_req, res) => {
   const db = getDatabaseStatus();
@@ -46,8 +76,209 @@ app.get('/api/health', (_req, res) => {
     databaseError: db.error,
     aiConfigured: Boolean(process.env.GROQ_API_KEY?.trim()),
     aiModel: process.env.GROQ_MODEL?.trim() || 'openai/gpt-oss-20b',
+    githubAuthConfigured: Boolean(
+      process.env.GITHUB_CLIENT_ID?.trim() && process.env.GITHUB_CLIENT_SECRET?.trim()
+    ),
     timestamp: new Date().toISOString(),
   });
+});
+
+app.get('/api/auth/me', (req, res) => {
+  if (!req.user) {
+    return res.json({ user: null });
+  }
+  return res.json({
+    user: {
+      id: req.user.id,
+      username: req.user.username,
+      avatarUrl: req.user.avatar_url,
+    },
+  });
+});
+
+app.post('/api/auth/logout', (_req, res) => {
+  res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+  return res.json({ ok: true });
+});
+
+app.get('/api/auth/github', (_req, res) => {
+  const clientId = process.env.GITHUB_CLIENT_ID?.trim();
+  const clientSecret = process.env.GITHUB_CLIENT_SECRET?.trim();
+
+  if (!clientId || !clientSecret) {
+    return res.redirect(
+      `${getClientUrl()}/?authError=${encodeURIComponent(
+        'GitHub OAuth is not configured yet. Add GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET to server/.env.'
+      )}`
+    );
+  }
+
+  const state = crypto.randomBytes(16).toString('hex');
+  res.cookie(OAUTH_STATE_COOKIE, state, {
+    httpOnly: true,
+    sameSite: 'lax',
+    maxAge: 10 * 60 * 1000,
+    path: '/',
+  });
+
+  const redirectUri = `${getServerUrl()}/api/auth/github/callback`;
+  const params = new URLSearchParams({
+    client_id: clientId,
+    redirect_uri: redirectUri,
+    scope: 'read:user',
+    state,
+  });
+
+  return res.redirect(`https://github.com/login/oauth/authorize?${params.toString()}`);
+});
+
+app.get('/api/auth/github/callback', async (req, res) => {
+  const clientUrl = getClientUrl();
+  try {
+    const { code, state } = req.query;
+    const cookies = parseCookies(req.headers.cookie);
+    const savedState = cookies[OAUTH_STATE_COOKIE];
+    res.clearCookie(OAUTH_STATE_COOKIE, { path: '/' });
+
+    if (!code || !state || !savedState || state !== savedState) {
+      return res.redirect(
+        `${clientUrl}/?authError=${encodeURIComponent('GitHub login failed state check. Please try again.')}`
+      );
+    }
+
+    const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
+      method: 'POST',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        client_id: process.env.GITHUB_CLIENT_ID?.trim(),
+        client_secret: process.env.GITHUB_CLIENT_SECRET?.trim(),
+        code,
+      }),
+    });
+
+    const tokenData = await tokenRes.json();
+    if (!tokenData.access_token) {
+      return res.redirect(
+        `${clientUrl}/?authError=${encodeURIComponent('GitHub did not return an access token.')}`
+      );
+    }
+
+    const userRes = await fetch('https://api.github.com/user', {
+      headers: {
+        Authorization: `Bearer ${tokenData.access_token}`,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'Impactos-App',
+      },
+    });
+
+    if (!userRes.ok) {
+      return res.redirect(
+        `${clientUrl}/?authError=${encodeURIComponent('Could not fetch your GitHub profile.')}`
+      );
+    }
+
+    const ghUser = await userRes.json();
+    const user = await upsertGitHubUser({
+      githubId: ghUser.id,
+      username: ghUser.login,
+      avatarUrl: ghUser.avatar_url,
+      accessToken: tokenData.access_token,
+    });
+
+    const sessionToken = signSessionToken(user.id);
+    res.cookie(SESSION_COOKIE_NAME, sessionToken, {
+      httpOnly: true,
+      sameSite: 'lax',
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+      path: '/',
+    });
+
+    return res.redirect(`${clientUrl}/`);
+  } catch (error) {
+    console.error('[auth/github/callback] Error:', error);
+    return res.redirect(
+      `${clientUrl}/?authError=${encodeURIComponent('Unexpected error during GitHub sign-in.')}`
+    );
+  }
+});
+
+app.get('/api/github/my-repos', requireAuth, async (req, res) => {
+  try {
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'Impactos-App',
+    };
+    if (req.user.access_token) {
+      headers.Authorization = `Bearer ${req.user.access_token}`;
+    }
+
+    const ghRes = await fetch(
+      `https://api.github.com/users/${encodeURIComponent(
+        req.user.username
+      )}/repos?type=owner&sort=updated&per_page=25`,
+      { headers }
+    );
+
+    if (!ghRes.ok) {
+      throw new AppError(`Could not load your public GitHub repositories (${ghRes.status}).`, 502);
+    }
+
+    const repos = await ghRes.json();
+    const publicRepos = (Array.isArray(repos) ? repos : [])
+      .filter((r) => !r.private)
+      .map((r) => ({
+        id: r.id,
+        name: r.name,
+        fullName: r.full_name,
+        url: r.html_url,
+        description: r.description || '',
+        language: r.language || '',
+        updatedAt: r.updated_at,
+      }));
+
+    return res.json({ repos: publicRepos });
+  } catch (error) {
+    if (error instanceof AppError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
+    console.error('[github/my-repos] Error:', error);
+    return res.status(500).json({ error: 'Could not load your GitHub repositories.' });
+  }
+});
+
+app.get('/api/profile', requireAuth, async (req, res) => {
+  try {
+    const profile = await getUserProfileData(req.user.id);
+    return res.json(profile);
+  } catch (error) {
+    console.error('[profile] Error:', error);
+    return res.status(500).json({ error: 'Could not load your profile data.' });
+  }
+});
+
+app.delete('/api/profile/projects/:id', requireAuth, async (req, res) => {
+  try {
+    const projectId = Number(req.params.id);
+    if (!Number.isInteger(projectId) || projectId <= 0) {
+      throw new AppError('Invalid project ID.', 400);
+    }
+
+    const deleted = await deleteUserProject(projectId, req.user.id);
+    if (!deleted) {
+      throw new AppError('Project not found.', 404);
+    }
+
+    return res.json({ ok: true, deleted });
+  } catch (error) {
+    if (error instanceof AppError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
+    console.error('[profile/delete] Error:', error);
+    return res.status(500).json({ error: 'Could not delete project.' });
+  }
 });
 
 app.post('/api/analyze', async (req, res) => {
@@ -59,6 +290,16 @@ app.post('/api/analyze', async (req, res) => {
 
     const cached = await getCachedAnalysis(owner, repo, repoInfo.commitSha);
     if (cached) {
+      if (req.user) {
+        await upsertUserProject({
+          userId: req.user.id,
+          owner: cached.owner,
+          repo: cached.repo,
+          repoUrl: cached.repo_url,
+          defaultBranch: cached.default_branch,
+          commitSha: cached.commit_sha,
+        });
+      }
       return res.json({
         cached: true,
         repoUrl: cached.repo_url,
@@ -106,6 +347,17 @@ app.post('/api/analyze', async (req, res) => {
       skippedSummary,
       model,
     });
+
+    if (req.user) {
+      await upsertUserProject({
+        userId: req.user.id,
+        owner,
+        repo,
+        repoUrl: canonicalUrl,
+        defaultBranch: repoInfo.defaultBranch,
+        commitSha: repoInfo.commitSha,
+      });
+    }
 
     return res.json({
       cached: false,
@@ -157,6 +409,7 @@ app.post('/api/viva/start', async (req, res) => {
       repo: saved.repo,
       commitSha: saved.commit_sha,
       questions,
+      userId: req.user?.id || null,
     });
 
     return res.json({ session });
@@ -182,6 +435,7 @@ app.post('/api/viva/:id/answer', async (req, res) => {
     if (!session) {
       throw new AppError('Viva session not found.', 404);
     }
+    assertRowOwnership(session, req);
 
     const questionObj = (session.questions || []).find((q) => q.id === Number(questionId));
     if (!questionObj) {
@@ -257,6 +511,7 @@ app.post('/api/viva/:id/disagree', async (req, res) => {
     if (!session) {
       throw new AppError('Viva session not found.', 404);
     }
+    assertRowOwnership(session, req);
 
     const answers = Array.isArray(session.answers) ? [...session.answers] : [];
     const idx = answers.findIndex((a) => a.questionId === Number(questionId));
@@ -293,6 +548,7 @@ app.post('/api/viva/:id/finish', async (req, res) => {
     if (!session) {
       throw new AppError('Viva session not found.', 404);
     }
+    assertRowOwnership(session, req);
 
     const report = buildFinalReport({
       questions: session.questions || [],
@@ -352,6 +608,7 @@ app.post('/api/improvements/generate', async (req, res) => {
       commitSha: saved.commit_sha,
       vivaSessionId: vivaSessionId ? Number(vivaSessionId) : null,
       improvements,
+      userId: req.user?.id || null,
     });
 
     return res.json({ plan });
@@ -375,6 +632,7 @@ app.post('/api/improvements/:id/recheck', async (req, res) => {
     if (!plan) {
       throw new AppError('Improvement plan not found.', 404);
     }
+    assertRowOwnership(plan, req);
 
     const repoInfo = await fetchRepoMetadataAndTree(plan.owner, plan.repo);
     const oldCommitSha = plan.commit_sha;
@@ -435,6 +693,7 @@ app.post('/api/improvements/:id/disagree', async (req, res) => {
     if (!plan) {
       throw new AppError('Improvement plan not found.', 404);
     }
+    assertRowOwnership(plan, req);
 
     const idx = Number(itemIndex);
     if (!Number.isInteger(idx) || idx < 0 || idx >= (plan.improvements || []).length) {

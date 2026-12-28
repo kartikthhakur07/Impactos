@@ -45,8 +45,36 @@ export async function connectDB() {
     `);
 
     await pool.query(`
+      CREATE TABLE IF NOT EXISTS impactos_users (
+        id SERIAL PRIMARY KEY,
+        github_id TEXT NOT NULL UNIQUE,
+        username TEXT NOT NULL,
+        avatar_url TEXT,
+        access_token TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS user_projects (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL REFERENCES impactos_users(id) ON DELETE CASCADE,
+        owner TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        repo_url TEXT NOT NULL,
+        default_branch TEXT NOT NULL,
+        commit_sha TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (user_id, owner, repo)
+      )
+    `);
+
+    await pool.query(`
       CREATE TABLE IF NOT EXISTS viva_sessions (
         id SERIAL PRIMARY KEY,
+        user_id INTEGER,
         owner TEXT NOT NULL,
         repo TEXT NOT NULL,
         commit_sha TEXT NOT NULL,
@@ -59,9 +87,12 @@ export async function connectDB() {
       )
     `);
 
+    await pool.query(`ALTER TABLE viva_sessions ADD COLUMN IF NOT EXISTS user_id INTEGER`);
+
     await pool.query(`
       CREATE TABLE IF NOT EXISTS improvement_plans (
         id SERIAL PRIMARY KEY,
+        user_id INTEGER,
         owner TEXT NOT NULL,
         repo TEXT NOT NULL,
         commit_sha TEXT NOT NULL,
@@ -73,6 +104,8 @@ export async function connectDB() {
       )
     `);
 
+    await pool.query(`ALTER TABLE improvement_plans ADD COLUMN IF NOT EXISTS user_id INTEGER`);
+
     isConnected = true;
     lastConnectionError = null;
     console.log('[db] Connected to Supabase PostgreSQL');
@@ -83,6 +116,10 @@ export async function connectDB() {
     console.error(`[db] Connection failed: ${error.message}`);
     return false;
   }
+}
+
+export function getPool() {
+  return pool;
 }
 
 export function getDatabaseStatus() {
@@ -142,16 +179,16 @@ export async function saveAnalysis({
   return true;
 }
 
-export async function createVivaSession({ owner, repo, commitSha, questions }) {
+export async function createVivaSession({ owner, repo, commitSha, questions, userId = null }) {
   if (!pool || !isConnected) {
     throw new Error('Database is not connected.');
   }
 
   const result = await pool.query(
-    `INSERT INTO viva_sessions (owner, repo, commit_sha, questions, answers, status)
-     VALUES ($1, $2, $3, $4::jsonb, '[]'::jsonb, 'in_progress')
-     RETURNING id, owner, repo, commit_sha, questions, answers, final_report, status, created_at, updated_at`,
-    [owner.toLowerCase(), repo.toLowerCase(), commitSha, JSON.stringify(questions)]
+    `INSERT INTO viva_sessions (user_id, owner, repo, commit_sha, questions, answers, status)
+     VALUES ($1, $2, $3, $4, $5::jsonb, '[]'::jsonb, 'in_progress')
+     RETURNING id, user_id, owner, repo, commit_sha, questions, answers, final_report, status, created_at, updated_at`,
+    [userId, owner.toLowerCase(), repo.toLowerCase(), commitSha, JSON.stringify(questions)]
   );
 
   return result.rows[0];
@@ -163,7 +200,7 @@ export async function getVivaSession(sessionId) {
   }
 
   const result = await pool.query(
-    `SELECT id, owner, repo, commit_sha, questions, answers, final_report, status, created_at, updated_at
+    `SELECT id, user_id, owner, repo, commit_sha, questions, answers, final_report, status, created_at, updated_at
      FROM viva_sessions
      WHERE id = $1
      LIMIT 1`,
@@ -182,7 +219,7 @@ export async function updateVivaAnswers(sessionId, answers) {
     `UPDATE viva_sessions
      SET answers = $2::jsonb, updated_at = NOW()
      WHERE id = $1
-     RETURNING id, owner, repo, commit_sha, questions, answers, final_report, status, created_at, updated_at`,
+     RETURNING id, user_id, owner, repo, commit_sha, questions, answers, final_report, status, created_at, updated_at`,
     [sessionId, JSON.stringify(answers)]
   );
 
@@ -198,7 +235,7 @@ export async function completeVivaSession(sessionId, finalReport) {
     `UPDATE viva_sessions
      SET final_report = $2::jsonb, status = 'completed', updated_at = NOW()
      WHERE id = $1
-     RETURNING id, owner, repo, commit_sha, questions, answers, final_report, status, created_at, updated_at`,
+     RETURNING id, user_id, owner, repo, commit_sha, questions, answers, final_report, status, created_at, updated_at`,
     [sessionId, JSON.stringify(finalReport)]
   );
 
@@ -211,16 +248,17 @@ export async function createImprovementPlan({
   commitSha,
   vivaSessionId = null,
   improvements,
+  userId = null,
 }) {
   if (!pool || !isConnected) {
     throw new Error('Database is not connected.');
   }
 
   const result = await pool.query(
-    `INSERT INTO improvement_plans (owner, repo, commit_sha, viva_session_id, improvements, disputed_items)
-     VALUES ($1, $2, $3, $4, $5::jsonb, '[]'::jsonb)
-     RETURNING id, owner, repo, commit_sha, viva_session_id, improvements, disputed_items, created_at, updated_at`,
-    [owner.toLowerCase(), repo.toLowerCase(), commitSha, vivaSessionId, JSON.stringify(improvements)]
+    `INSERT INTO improvement_plans (user_id, owner, repo, commit_sha, viva_session_id, improvements, disputed_items)
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, '[]'::jsonb)
+     RETURNING id, user_id, owner, repo, commit_sha, viva_session_id, improvements, disputed_items, created_at, updated_at`,
+    [userId, owner.toLowerCase(), repo.toLowerCase(), commitSha, vivaSessionId, JSON.stringify(improvements)]
   );
 
   return result.rows[0];
@@ -232,7 +270,7 @@ export async function getImprovementPlan(planId) {
   }
 
   const result = await pool.query(
-    `SELECT id, owner, repo, commit_sha, viva_session_id, improvements, disputed_items, created_at, updated_at
+    `SELECT id, user_id, owner, repo, commit_sha, viva_session_id, improvements, disputed_items, created_at, updated_at
      FROM improvement_plans
      WHERE id = $1
      LIMIT 1`,
@@ -272,4 +310,127 @@ export async function updateImprovementDisputes(planId, disputedItems) {
   );
 
   return result.rows[0] || null;
+}
+
+export async function upsertGitHubUser({ githubId, username, avatarUrl, accessToken }) {
+  if (!pool || !isConnected) {
+    throw new Error('Database is not connected.');
+  }
+
+  const result = await pool.query(
+    `INSERT INTO impactos_users (github_id, username, avatar_url, access_token)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (github_id) DO UPDATE
+       SET username = EXCLUDED.username,
+           avatar_url = EXCLUDED.avatar_url,
+           access_token = EXCLUDED.access_token,
+           updated_at = NOW()
+     RETURNING id, github_id, username, avatar_url, created_at`,
+    [String(githubId), username, avatarUrl || null, accessToken || null]
+  );
+
+  return result.rows[0];
+}
+
+export async function getUserById(userId) {
+  if (!pool || !isConnected) return null;
+
+  const result = await pool.query(
+    `SELECT id, github_id, username, avatar_url, access_token, created_at
+     FROM impactos_users
+     WHERE id = $1
+     LIMIT 1`,
+    [userId]
+  );
+
+  return result.rows[0] || null;
+}
+
+export async function upsertUserProject({ userId, owner, repo, repoUrl, defaultBranch, commitSha }) {
+  if (!pool || !isConnected) return null;
+
+  const result = await pool.query(
+    `INSERT INTO user_projects (user_id, owner, repo, repo_url, default_branch, commit_sha)
+     VALUES ($1, $2, $3, $4, $5, $6)
+     ON CONFLICT (user_id, owner, repo) DO UPDATE
+       SET repo_url = EXCLUDED.repo_url,
+           default_branch = EXCLUDED.default_branch,
+           commit_sha = EXCLUDED.commit_sha,
+           updated_at = NOW()
+     RETURNING id, user_id, owner, repo, repo_url, default_branch, commit_sha, created_at, updated_at`,
+    [userId, owner.toLowerCase(), repo.toLowerCase(), repoUrl, defaultBranch, commitSha]
+  );
+
+  return result.rows[0];
+}
+
+export async function getUserProfileData(userId) {
+  if (!pool || !isConnected) {
+    throw new Error('Database is not connected.');
+  }
+
+  const projectsRes = await pool.query(
+    `SELECT up.id, up.owner, up.repo, up.repo_url, up.default_branch, up.commit_sha, up.updated_at,
+            ra.analysis_json
+     FROM user_projects up
+     LEFT JOIN repo_analyses ra
+       ON ra.owner = up.owner AND ra.repo = up.repo AND ra.commit_sha = up.commit_sha
+     WHERE up.user_id = $1
+     ORDER BY up.updated_at DESC`,
+    [userId]
+  );
+
+  const vivasRes = await pool.query(
+    `SELECT id, owner, repo, commit_sha, status, final_report, created_at, updated_at
+     FROM viva_sessions
+     WHERE user_id = $1
+     ORDER BY created_at DESC`,
+    [userId]
+  );
+
+  const weakTopicCounts = new Map();
+  for (const row of vivasRes.rows) {
+    const weak = row.final_report?.weakTopics || [];
+    for (const topic of weak) {
+      weakTopicCounts.set(topic, (weakTopicCounts.get(topic) || 0) + 1);
+    }
+  }
+
+  const weakTopics = [...weakTopicCounts.entries()]
+    .map(([topic, count]) => ({ topic, count }))
+    .sort((a, b) => b.count - a.count);
+
+  return {
+    projects: projectsRes.rows,
+    vivaHistory: vivasRes.rows,
+    weakTopics,
+  };
+}
+
+export async function deleteUserProject(projectId, userId) {
+  if (!pool || !isConnected) {
+    throw new Error('Database is not connected.');
+  }
+
+  const deleted = await pool.query(
+    `DELETE FROM user_projects
+     WHERE id = $1 AND user_id = $2
+     RETURNING id, owner, repo`,
+    [projectId, userId]
+  );
+
+  const row = deleted.rows[0];
+  if (!row) return null;
+
+  await pool.query(
+    `DELETE FROM viva_sessions WHERE user_id = $1 AND owner = $2 AND repo = $3`,
+    [userId, row.owner, row.repo]
+  );
+
+  await pool.query(
+    `DELETE FROM improvement_plans WHERE user_id = $1 AND owner = $2 AND repo = $3`,
+    [userId, row.owner, row.repo]
+  );
+
+  return row;
 }
