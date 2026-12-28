@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import VivaPanel from './components/VivaPanel.jsx';
 
 function parseGitHubRepoUrl(raw) {
   const trimmed = raw.trim();
@@ -51,6 +52,7 @@ function formatSkippedList(skipped) {
 export default function App() {
   const [repoUrl, setRepoUrl] = useState('');
   const [analyzeState, setAnalyzeState] = useState({ status: 'empty', data: null, error: '' });
+  const [vivaState, setVivaState] = useState({ status: 'idle', session: null, error: '' });
   const [health, setHealth] = useState({ status: 'loading', data: null, error: null });
 
   async function checkHealth() {
@@ -85,6 +87,7 @@ export default function App() {
     }
 
     setAnalyzeState({ status: 'loading', data: null, error: '' });
+    setVivaState({ status: 'idle', session: null, error: '' });
 
     try {
       const response = await fetch('/api/analyze', {
@@ -105,6 +108,33 @@ export default function App() {
         status: 'error',
         data: null,
         error: err.message || 'Could not analyze repository.',
+      });
+    }
+  }
+
+  async function startViva() {
+    if (!analyzeState.data) return;
+    setVivaState({ status: 'loading', session: null, error: '' });
+    try {
+      const response = await fetch('/api/viva/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          owner: analyzeState.data.owner,
+          repo: analyzeState.data.repo,
+          commitSha: analyzeState.data.commitSha,
+        }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(payload?.error || 'Could not start viva.');
+      }
+      setVivaState({ status: 'active', session: payload.session, error: '' });
+    } catch (err) {
+      setVivaState({
+        status: 'error',
+        session: null,
+        error: err.message || 'Could not start viva.',
       });
     }
   }
@@ -172,7 +202,14 @@ export default function App() {
           )}
         </form>
 
-        {analyzeState.status === 'ready' && result && (
+        {analyzeState.status === 'ready' && result && vivaState.status === 'active' && vivaState.session && (
+          <VivaPanel
+            session={vivaState.session}
+            onExit={() => setVivaState({ status: 'idle', session: null, error: '' })}
+          />
+        )}
+
+        {analyzeState.status === 'ready' && result && vivaState.status !== 'active' && (
           <article className="analysis">
             <div className="analysis-meta">
               <span>
@@ -185,6 +222,24 @@ export default function App() {
               <span>
                 {result.cached ? 'Loaded from saved commit cache' : `Analyzed with ${result.model}`}
               </span>
+            </div>
+
+            <div className="viva-cta-row">
+              <button
+                type="button"
+                className="button"
+                disabled={vivaState.status === 'loading'}
+                onClick={startViva}
+              >
+                {vivaState.status === 'loading'
+                  ? 'Preparing 5 viva questions...'
+                  : 'Start 5-question viva'}
+              </button>
+              {vivaState.status === 'error' && (
+                <p className="state-message state-error" role="alert">
+                  {vivaState.error}
+                </p>
+              )}
             </div>
 
             <section className="section">

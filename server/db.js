@@ -44,6 +44,21 @@ export async function connectDB() {
       )
     `);
 
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS viva_sessions (
+        id SERIAL PRIMARY KEY,
+        owner TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        commit_sha TEXT NOT NULL,
+        questions JSONB NOT NULL,
+        answers JSONB NOT NULL DEFAULT '[]'::jsonb,
+        final_report JSONB,
+        status TEXT NOT NULL DEFAULT 'in_progress',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+
     isConnected = true;
     lastConnectionError = null;
     console.log('[db] Connected to Supabase PostgreSQL');
@@ -111,4 +126,67 @@ export async function saveAnalysis({
   );
 
   return true;
+}
+
+export async function createVivaSession({ owner, repo, commitSha, questions }) {
+  if (!pool || !isConnected) {
+    throw new Error('Database is not connected.');
+  }
+
+  const result = await pool.query(
+    `INSERT INTO viva_sessions (owner, repo, commit_sha, questions, answers, status)
+     VALUES ($1, $2, $3, $4::jsonb, '[]'::jsonb, 'in_progress')
+     RETURNING id, owner, repo, commit_sha, questions, answers, final_report, status, created_at, updated_at`,
+    [owner.toLowerCase(), repo.toLowerCase(), commitSha, JSON.stringify(questions)]
+  );
+
+  return result.rows[0];
+}
+
+export async function getVivaSession(sessionId) {
+  if (!pool || !isConnected) {
+    throw new Error('Database is not connected.');
+  }
+
+  const result = await pool.query(
+    `SELECT id, owner, repo, commit_sha, questions, answers, final_report, status, created_at, updated_at
+     FROM viva_sessions
+     WHERE id = $1
+     LIMIT 1`,
+    [sessionId]
+  );
+
+  return result.rows[0] || null;
+}
+
+export async function updateVivaAnswers(sessionId, answers) {
+  if (!pool || !isConnected) {
+    throw new Error('Database is not connected.');
+  }
+
+  const result = await pool.query(
+    `UPDATE viva_sessions
+     SET answers = $2::jsonb, updated_at = NOW()
+     WHERE id = $1
+     RETURNING id, owner, repo, commit_sha, questions, answers, final_report, status, created_at, updated_at`,
+    [sessionId, JSON.stringify(answers)]
+  );
+
+  return result.rows[0] || null;
+}
+
+export async function completeVivaSession(sessionId, finalReport) {
+  if (!pool || !isConnected) {
+    throw new Error('Database is not connected.');
+  }
+
+  const result = await pool.query(
+    `UPDATE viva_sessions
+     SET final_report = $2::jsonb, status = 'completed', updated_at = NOW()
+     WHERE id = $1
+     RETURNING id, owner, repo, commit_sha, questions, answers, final_report, status, created_at, updated_at`,
+    [sessionId, JSON.stringify(finalReport)]
+  );
+
+  return result.rows[0] || null;
 }
