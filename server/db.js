@@ -7,9 +7,8 @@ let isConnected = false;
 let lastConnectionError = null;
 
 /**
- * Connect to Supabase PostgreSQL using DATABASE_URL from server/.env.
- * Does not crash the server if the URL is missing or unreachable so /api/health
- * can report the real connection state honestly.
+ * Connect to Supabase PostgreSQL using DATABASE_URL from server/.env
+ * and ensure the repo_analyses table exists.
  */
 export async function connectDB() {
   const connectionString = process.env.DATABASE_URL;
@@ -28,6 +27,23 @@ export async function connectDB() {
     });
 
     await pool.query('SELECT 1');
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS repo_analyses (
+        id SERIAL PRIMARY KEY,
+        repo_url TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        default_branch TEXT NOT NULL,
+        commit_sha TEXT NOT NULL,
+        analysis_json JSONB NOT NULL,
+        files_analyzed JSONB NOT NULL,
+        skipped_summary JSONB NOT NULL,
+        model TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (owner, repo, commit_sha)
+      )
+    `);
+
     isConnected = true;
     lastConnectionError = null;
     console.log('[db] Connected to Supabase PostgreSQL');
@@ -40,13 +56,59 @@ export async function connectDB() {
   }
 }
 
-export function getPool() {
-  return pool;
-}
-
 export function getDatabaseStatus() {
   return {
     state: isConnected ? 'connected' : 'disconnected',
     error: lastConnectionError,
   };
+}
+
+export async function getCachedAnalysis(owner, repo, commitSha) {
+  if (!pool || !isConnected) return null;
+
+  const result = await pool.query(
+    `SELECT repo_url, owner, repo, default_branch, commit_sha, analysis_json, files_analyzed, skipped_summary, model, created_at
+     FROM repo_analyses
+     WHERE owner = $1 AND repo = $2 AND commit_sha = $3
+     LIMIT 1`,
+    [owner.toLowerCase(), repo.toLowerCase(), commitSha]
+  );
+
+  return result.rows[0] || null;
+}
+
+export async function saveAnalysis({
+  repoUrl,
+  owner,
+  repo,
+  defaultBranch,
+  commitSha,
+  analysis,
+  filesAnalyzed,
+  skippedSummary,
+  model,
+}) {
+  if (!pool || !isConnected) return false;
+
+  await pool.query(
+    `INSERT INTO repo_analyses (
+       repo_url, owner, repo, default_branch, commit_sha,
+       analysis_json, files_analyzed, skipped_summary, model
+     )
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9)
+     ON CONFLICT (owner, repo, commit_sha) DO NOTHING`,
+    [
+      repoUrl,
+      owner.toLowerCase(),
+      repo.toLowerCase(),
+      defaultBranch,
+      commitSha,
+      JSON.stringify(analysis),
+      JSON.stringify(filesAnalyzed),
+      JSON.stringify(skippedSummary),
+      model,
+    ]
+  );
+
+  return true;
 }

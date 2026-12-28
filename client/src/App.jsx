@@ -25,16 +25,32 @@ function parseGitHubRepoUrl(raw) {
     };
   }
 
-  return {
-    valid: true,
-    owner: parts[0],
-    repo: parts[1].replace(/\.git$/, ''),
-  };
+  return { valid: true };
+}
+
+function formatSkippedList(skipped) {
+  if (!skipped) return [];
+  const labels = [
+    ['ignoredFolders', 'Ignored folders (node_modules, build, dist, etc.)'],
+    ['envFiles', '.env files'],
+    ['lockFiles', 'Lock files'],
+    ['imagesOrBinary', 'Images and binary files'],
+    ['tooLarge', 'Files over 50 KB'],
+    ['overFileLimit', 'Extra files beyond the 20-file / 180 KB limit'],
+  ];
+
+  return labels
+    .map(([key, label]) => {
+      const entry = skipped[key];
+      if (!entry || entry.count === 0) return null;
+      return { key, label, count: entry.count, examples: entry.examples || [] };
+    })
+    .filter(Boolean);
 }
 
 export default function App() {
   const [repoUrl, setRepoUrl] = useState('');
-  const [submitState, setSubmitState] = useState({ status: 'empty', message: '' });
+  const [analyzeState, setAnalyzeState] = useState({ status: 'empty', data: null, error: '' });
   const [health, setHealth] = useState({ status: 'loading', data: null, error: null });
 
   async function checkHealth() {
@@ -59,23 +75,42 @@ export default function App() {
     checkHealth();
   }, []);
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
-    const result = parseGitHubRepoUrl(repoUrl);
+    const check = parseGitHubRepoUrl(repoUrl);
 
-    if (!result.valid) {
-      setSubmitState({ status: 'error', message: result.error });
+    if (!check.valid) {
+      setAnalyzeState({ status: 'error', data: null, error: check.error });
       return;
     }
 
-    setSubmitState({ status: 'loading', message: 'Checking repository URL...' });
+    setAnalyzeState({ status: 'loading', data: null, error: '' });
 
-    // Phase 1 only: URL validation is wired; repository analysis is built in the next phase.
-    setSubmitState({
-      status: 'ready',
-      message: `Ready for ${result.owner}/${result.repo}. Repository analysis will be added in the next phase.`,
-    });
+    try {
+      const response = await fetch('/api/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: repoUrl.trim() }),
+      });
+
+      const payload = await response.json().catch(() => null);
+
+      if (!response.ok) {
+        throw new Error(payload?.error || `Analysis failed with status ${response.status}.`);
+      }
+
+      setAnalyzeState({ status: 'ready', data: payload, error: '' });
+    } catch (err) {
+      setAnalyzeState({
+        status: 'error',
+        data: null,
+        error: err.message || 'Could not analyze repository.',
+      });
+    }
   }
+
+  const result = analyzeState.data;
+  const skippedItems = formatSkippedList(result?.skipped);
 
   return (
     <div className="page">
@@ -84,13 +119,13 @@ export default function App() {
           <p className="wordmark">Impactos</p>
           <h1 className="title">Understand, explain, and improve your project.</h1>
           <p className="subtitle">
-            Paste a GitHub repository link to analyze your codebase, practise a viva, and plan daily work.
+            Paste a public GitHub repository link to analyze its architecture, concepts, and weak points.
           </p>
         </header>
 
         <form className="form" onSubmit={handleSubmit} noValidate>
           <label className="label" htmlFor="github-url">
-            GitHub repository URL
+            Public GitHub repository URL
           </label>
           <div className="input-row">
             <input
@@ -100,8 +135,8 @@ export default function App() {
               value={repoUrl}
               onChange={(e) => {
                 setRepoUrl(e.target.value);
-                if (submitState.status !== 'empty') {
-                  setSubmitState({ status: 'empty', message: '' });
+                if (analyzeState.status === 'error') {
+                  setAnalyzeState({ status: 'empty', data: null, error: '' });
                 }
               }}
               placeholder="https://github.com/username/repository"
@@ -110,49 +145,159 @@ export default function App() {
             <button
               className="button"
               type="submit"
-              disabled={submitState.status === 'loading'}
+              disabled={analyzeState.status === 'loading'}
             >
-              {submitState.status === 'loading' ? 'Checking...' : 'Continue'}
+              {analyzeState.status === 'loading' ? 'Analyzing...' : 'Analyze'}
             </button>
           </div>
 
-          {submitState.status === 'empty' && (
+          <p className="disclosure">
+            Privacy notice: Impactos uses the Gemini API free tier. Code sent for analysis may be used by Google to improve its products. Only submit public repositories.
+          </p>
+
+          {analyzeState.status === 'empty' && (
             <p className="state-message state-empty">
-              Enter a public GitHub repository URL to get started.
+              Enter a public GitHub repository URL to begin.
             </p>
           )}
-          {submitState.status === 'loading' && (
-            <p className="state-message state-loading">{submitState.message}</p>
+          {analyzeState.status === 'loading' && (
+            <p className="state-message state-loading">
+              Fetching repository files and running analysis. This may take 10–20 seconds...
+            </p>
           )}
-          {submitState.status === 'error' && (
+          {analyzeState.status === 'error' && (
             <p className="state-message state-error" role="alert">
-              {submitState.message}
+              {analyzeState.error}
             </p>
-          )}
-          {submitState.status === 'ready' && (
-            <p className="state-message state-info">{submitState.message}</p>
           )}
         </form>
+
+        {analyzeState.status === 'ready' && result && (
+          <article className="analysis">
+            <div className="analysis-meta">
+              <span>
+                <strong>
+                  {result.owner}/{result.repo}
+                </strong>{' '}
+                · branch <code>{result.defaultBranch}</code> · commit{' '}
+                <code>{result.commitSha.slice(0, 7)}</code>
+              </span>
+              <span>
+                {result.cached ? 'Loaded from saved commit cache' : `Analyzed with ${result.model}`}
+              </span>
+            </div>
+
+            <section className="section">
+              <h2 className="section-title">Summary</h2>
+              <p className="section-body">{result.analysis.summary}</p>
+            </section>
+
+            <section className="section">
+              <h2 className="section-title">Tech stack</h2>
+              <ul className="list">
+                {result.analysis.techStack.map((item, idx) => (
+                  <li key={idx} className="list-item">
+                    <div className="item-head">
+                      <strong>{item.name}</strong>
+                      <code className="file-tag">{item.file}</code>
+                    </div>
+                    <p className="item-desc">{item.reason}</p>
+                  </li>
+                ))}
+              </ul>
+            </section>
+
+            <section className="section">
+              <h2 className="section-title">How the parts connect</h2>
+              <ul className="list">
+                {result.analysis.architecture.map((item, idx) => (
+                  <li key={idx} className="list-item">
+                    <div className="item-head">
+                      <strong>
+                        {item.part} → {item.connectsTo}
+                      </strong>
+                      <code className="file-tag">{item.file}</code>
+                    </div>
+                    <p className="item-desc">{item.explanation}</p>
+                  </li>
+                ))}
+              </ul>
+            </section>
+
+            <section className="section">
+              <h2 className="section-title">Key technical concepts</h2>
+              <ul className="list">
+                {result.analysis.keyConcepts.map((item, idx) => (
+                  <li key={idx} className="list-item">
+                    <div className="item-head">
+                      <strong>{item.concept}</strong>
+                      <code className="file-tag">{item.file}</code>
+                    </div>
+                    <p className="item-desc">{item.explanation}</p>
+                  </li>
+                ))}
+              </ul>
+            </section>
+
+            <section className="section">
+              <h2 className="section-title">Weak points</h2>
+              <ul className="list">
+                {result.analysis.weakPoints.map((item, idx) => (
+                  <li key={idx} className="list-item">
+                    <div className="item-head">
+                      <strong>{item.issue}</strong>
+                      <code className="file-tag">{item.file}</code>
+                    </div>
+                    <p className="item-desc">{item.suggestion}</p>
+                  </li>
+                ))}
+              </ul>
+            </section>
+
+            <section className="section section-muted">
+              <h2 className="section-title">Files inspected & skipped</h2>
+              <p className="item-desc">
+                Analyzed {result.filesAnalyzed?.length || 0} files:{' '}
+                {(result.filesAnalyzed || []).map((f) => f.path).join(', ')}
+              </p>
+              {skippedItems.length > 0 ? (
+                <ul className="skipped-list">
+                  {skippedItems.map((s) => (
+                    <li key={s.key}>
+                      {s.label}: {s.count}
+                      {s.examples.length > 0 ? ` (e.g. ${s.examples.join(', ')})` : ''}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="item-desc">No files were skipped.</p>
+              )}
+              {result.skipped?.truncatedTree && (
+                <p className="item-desc">
+                  Note: GitHub truncated the full file tree because this repository is very large.
+                </p>
+              )}
+            </section>
+          </article>
+        )}
       </main>
 
       <footer className="footer">
         <div>
           {health.status === 'loading' && <span>Checking server connection...</span>}
           {health.status === 'error' && (
-            <span className="status-error">
-              Server offline ({health.error})
-            </span>
+            <span className="status-error">Server offline ({health.error})</span>
           )}
           {health.status === 'ready' && (
             <span>
-              Server:{' '}
-              <span className="status-ok">online</span>
+              Server: <span className="status-ok">online</span>
               {' · '}
               Database:{' '}
               <span className={health.data.database === 'connected' ? 'status-ok' : 'status-error'}>
                 {health.data.database}
               </span>
               {health.data.databaseError ? ` (${health.data.databaseError})` : ''}
+              {!health.data.geminiConfigured ? ' · Gemini key missing' : ''}
             </span>
           )}
         </div>
