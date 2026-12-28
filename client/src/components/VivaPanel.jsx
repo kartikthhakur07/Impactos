@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { apiFetch } from '../api.js';
 
 function getSpeechRecognitionCtor() {
   if (typeof window === 'undefined') return null;
@@ -270,7 +271,7 @@ export default function VivaPanel({ session: initialSession, onExit, onOpenImpro
     setLoading(true);
     setError('');
     try {
-      const res = await fetch(`/api/viva/${session.id}/answer`, {
+      const res = await apiFetch(`/api/viva/${session.id}/answer`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -302,7 +303,7 @@ export default function VivaPanel({ session: initialSession, onExit, onOpenImpro
     setLoading(true);
     setError('');
     try {
-      const res = await fetch(`/api/viva/${session.id}/disagree`, {
+      const res = await apiFetch(`/api/viva/${session.id}/disagree`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -331,7 +332,7 @@ export default function VivaPanel({ session: initialSession, onExit, onOpenImpro
     setLoading(true);
     setError('');
     try {
-      const res = await fetch(`/api/viva/${session.id}/finish`, {
+      const res = await apiFetch(`/api/viva/${session.id}/finish`, {
         method: 'POST',
       });
       const payload = await res.json().catch(() => null);

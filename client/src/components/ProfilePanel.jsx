@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { apiFetch } from '../api.js';
 
 export default function ProfilePanel({ user, onSelectRepoUrl }) {
   const [state, setState] = useState({ status: 'loading', data: null, error: '' });
@@ -7,7 +8,7 @@ export default function ProfilePanel({ user, onSelectRepoUrl }) {
   async function loadProfile() {
     setState({ status: 'loading', data: null, error: '' });
     try {
-      const res = await fetch('/api/profile');
+      const res = await apiFetch('/api/profile');
       const payload = await res.json().catch(() => null);
       if (!res.ok) {
         throw new Error(payload?.error || 'Could not load your profile.');
@@ -29,7 +30,7 @@ export default function ProfilePanel({ user, onSelectRepoUrl }) {
   async function handleDeleteProject(projectId) {
     setDeletingId(projectId);
     try {
-      const res = await fetch(`/api/profile/projects/${projectId}`, {
+      const res = await apiFetch(`/api/profile/projects/${projectId}`, {
         method: 'DELETE',
       });
       const payload = await res.json().catch(() => null);

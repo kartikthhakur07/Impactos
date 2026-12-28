@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { apiFetch, apiUrl } from './api.js';
 import VivaPanel from './components/VivaPanel.jsx';
 import ImprovementsPanel from './components/ImprovementsPanel.jsx';
 import ProfilePanel from './components/ProfilePanel.jsx';
@@ -66,7 +67,7 @@ export default function App() {
   async function checkHealth() {
     setHealth({ status: 'loading', data: null, error: null });
     try {
-      const response = await fetch('/api/health');
+      const response = await apiFetch('/api/health');
       if (!response.ok) {
         throw new Error(`Server responded with status ${response.status}`);
       }
@@ -89,7 +90,7 @@ export default function App() {
     }
 
     try {
-      const res = await fetch('/api/auth/me');
+      const res = await apiFetch('/api/auth/me');
       const data = await res.json();
       setAuth({ status: 'ready', user: data.user || null, error: authError });
       if (data.user) {
@@ -103,7 +104,7 @@ export default function App() {
   async function loadMyRepos() {
     setMyRepos({ status: 'loading', repos: [], error: '' });
     try {
-      const res = await fetch('/api/github/my-repos');
+      const res = await apiFetch('/api/github/my-repos');
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         throw new Error(data?.error || 'Could not load your repositories.');
@@ -119,7 +120,7 @@ export default function App() {
   }
 
   async function handleLogout() {
-    await fetch('/api/auth/logout', { method: 'POST' });
+    await apiFetch('/api/auth/logout', { method: 'POST' });
     setAuth({ status: 'ready', user: null, error: '' });
     setMyRepos({ status: 'idle', repos: [], error: '' });
     setView('analyze');
@@ -144,7 +145,7 @@ export default function App() {
     setImpState({ status: 'idle', plan: null, error: '' });
 
     try {
-      const response = await fetch('/api/analyze', {
+      const response = await apiFetch('/api/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: repoUrl.trim() }),
@@ -170,7 +171,7 @@ export default function App() {
     if (!analyzeState.data) return;
     setVivaState({ status: 'loading', session: null, error: '' });
     try {
-      const response = await fetch('/api/viva/start', {
+      const response = await apiFetch('/api/viva/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -197,7 +198,7 @@ export default function App() {
     if (!analyzeState.data) return;
     setImpState({ status: 'loading', plan: null, error: '' });
     try {
-      const response = await fetch('/api/improvements/generate', {
+      const response = await apiFetch('/api/improvements/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -260,7 +261,7 @@ export default function App() {
                 </button>
               </>
             ) : (
-              <a className="button-secondary link-button" href="/api/auth/github">
+              <a className="button-secondary link-button" href={apiUrl('/api/auth/github')}>
                 Sign in with GitHub
               </a>
             )}

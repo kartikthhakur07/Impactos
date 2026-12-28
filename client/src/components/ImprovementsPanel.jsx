@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { apiFetch } from '../api.js';
 
 export default function ImprovementsPanel({ plan: initialPlan, onExit, onPlanTasks }) {
   const [plan, setPlan] = useState(initialPlan);
@@ -16,7 +17,7 @@ export default function ImprovementsPanel({ plan: initialPlan, onExit, onPlanTas
     setError('');
     setRecheckNotice('');
     try {
-      const res = await fetch(`/api/improvements/${plan.id}/recheck`, {
+      const res = await apiFetch(`/api/improvements/${plan.id}/recheck`, {
         method: 'POST',
       });
       const payload = await res.json().catch(() => null);
@@ -40,7 +41,7 @@ export default function ImprovementsPanel({ plan: initialPlan, onExit, onPlanTas
     setLoading(true);
     setError('');
     try {
-      const res = await fetch(`/api/improvements/${plan.id}/disagree`, {
+      const res = await apiFetch(`/api/improvements/${plan.id}/disagree`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

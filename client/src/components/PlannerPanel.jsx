@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { apiFetch } from '../api.js';
 
 const DAY_LABELS = [
   { id: 0, short: 'Sun' },
@@ -25,7 +26,7 @@ export default function PlannerPanel({ user, pendingImprovement, onClearPendingI
   async function loadPlanner() {
     setState({ status: 'loading', data: null, error: '' });
     try {
-      const res = await fetch('/api/planner');
+      const res = await apiFetch('/api/planner');
       const payload = await res.json().catch(() => null);
       if (!res.ok) {
         throw new Error(payload?.error || 'Could not load planner.');
@@ -66,7 +67,7 @@ export default function PlannerPanel({ user, pendingImprovement, onClearPendingI
 
     setCreating(true);
     try {
-      const res = await fetch('/api/planner/create', {
+      const res = await apiFetch('/api/planner/create', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -92,7 +93,7 @@ export default function PlannerPanel({ user, pendingImprovement, onClearPendingI
 
   async function updateTask(taskId, patch) {
     try {
-      const res = await fetch(`/api/planner/tasks/${taskId}`, {
+      const res = await apiFetch(`/api/planner/tasks/${taskId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch),
@@ -109,7 +110,7 @@ export default function PlannerPanel({ user, pendingImprovement, onClearPendingI
 
   async function deleteTask(taskId) {
     try {
-      const res = await fetch(`/api/planner/tasks/${taskId}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/planner/tasks/${taskId}`, { method: 'DELETE' });
       const payload = await res.json().catch(() => null);
       if (!res.ok) {
         throw new Error(payload?.error || 'Could not delete task.');
@@ -125,7 +126,7 @@ export default function PlannerPanel({ user, pendingImprovement, onClearPendingI
     setSavingSettings(true);
     setReminderMsg('');
     try {
-      const res = await fetch('/api/reminders/settings', {
+      const res = await apiFetch('/api/reminders/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

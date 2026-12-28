@@ -61,16 +61,28 @@ import { generateImprovements } from './services/improvementService.js';
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+app.set('trust proxy', 1);
 app.use(cors({ origin: true, credentials: true }));
 app.use(express.json());
 app.use(attachUser);
 
 function getClientUrl() {
-  return process.env.CLIENT_URL?.trim() || 'http://localhost:5173';
+  return (process.env.CLIENT_URL?.trim() || 'http://localhost:5173').replace(/\/$/, '');
 }
 
 function getServerUrl() {
-  return process.env.SERVER_URL?.trim() || `http://localhost:${PORT}`;
+  return (process.env.SERVER_URL?.trim() || `http://localhost:${PORT}`).replace(/\/$/, '');
+}
+
+function getCookieOptions(maxAgeMs) {
+  const isHttps = getServerUrl().startsWith('https://');
+  return {
+    httpOnly: true,
+    sameSite: isHttps ? 'none' : 'lax',
+    secure: isHttps,
+    path: '/',
+    ...(maxAgeMs ? { maxAge: maxAgeMs } : {}),
+  };
 }
 
 function assertRowOwnership(row, req) {
@@ -112,7 +124,7 @@ app.get('/api/auth/me', (req, res) => {
 });
 
 app.post('/api/auth/logout', (_req, res) => {
-  res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+  res.clearCookie(SESSION_COOKIE_NAME, getCookieOptions());
   return res.json({ ok: true });
 });
 
@@ -129,12 +141,7 @@ app.get('/api/auth/github', (_req, res) => {
   }
 
   const state = crypto.randomBytes(16).toString('hex');
-  res.cookie(OAUTH_STATE_COOKIE, state, {
-    httpOnly: true,
-    sameSite: 'lax',
-    maxAge: 10 * 60 * 1000,
-    path: '/',
-  });
+  res.cookie(OAUTH_STATE_COOKIE, state, getCookieOptions(10 * 60 * 1000));
 
   const redirectUri = `${getServerUrl()}/api/auth/github/callback`;
   const params = new URLSearchParams({
@@ -153,7 +160,7 @@ app.get('/api/auth/github/callback', async (req, res) => {
     const { code, state } = req.query;
     const cookies = parseCookies(req.headers.cookie);
     const savedState = cookies[OAUTH_STATE_COOKIE];
-    res.clearCookie(OAUTH_STATE_COOKIE, { path: '/' });
+    res.clearCookie(OAUTH_STATE_COOKIE, getCookieOptions());
 
     if (!code || !state || !savedState || state !== savedState) {
       return res.redirect(
@@ -204,12 +211,7 @@ app.get('/api/auth/github/callback', async (req, res) => {
     });
 
     const sessionToken = signSessionToken(user.id);
-    res.cookie(SESSION_COOKIE_NAME, sessionToken, {
-      httpOnly: true,
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-      path: '/',
-    });
+    res.cookie(SESSION_COOKIE_NAME, sessionToken, getCookieOptions(7 * 24 * 60 * 60 * 1000));
 
     return res.redirect(`${clientUrl}/`);
   } catch (error) {
