@@ -10,6 +10,10 @@ import {
   getVivaSession,
   updateVivaAnswers,
   completeVivaSession,
+  createImprovementPlan,
+  getImprovementPlan,
+  updateImprovementPlan,
+  updateImprovementDisputes,
 } from './db.js';
 import {
   AppError,
@@ -24,6 +28,7 @@ import {
   gradeVivaAnswer,
   buildFinalReport,
 } from './services/vivaService.js';
+import { generateImprovements } from './services/improvementService.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -39,8 +44,8 @@ app.get('/api/health', (_req, res) => {
     service: 'impactos-server',
     database: db.state,
     databaseError: db.error,
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
-    geminiModel: process.env.GEMINI_MODEL?.trim() || 'gemini-flash-latest',
+    aiConfigured: Boolean(process.env.GROQ_API_KEY?.trim()),
+    aiModel: process.env.GROQ_MODEL?.trim() || 'openai/gpt-oss-20b',
     timestamp: new Date().toISOString(),
   });
 });
@@ -302,6 +307,156 @@ app.post('/api/viva/:id/finish', async (req, res) => {
     }
     console.error('[viva/finish] Unexpected error:', error);
     return res.status(500).json({ error: 'Unexpected server error while finishing viva.' });
+  }
+});
+
+app.post('/api/improvements/generate', async (req, res) => {
+  try {
+    const { owner, repo, commitSha, vivaSessionId = null } = req.body || {};
+    if (!owner || !repo || !commitSha) {
+      throw new AppError('owner, repo, and commitSha are required.', 400);
+    }
+
+    const saved = await getCachedAnalysis(owner, repo, commitSha);
+    if (!saved) {
+      throw new AppError(
+        'No saved analysis found for this commit. Please analyze the repository first.',
+        404
+      );
+    }
+
+    let weakTopics = [];
+    let reviseList = [];
+
+    if (vivaSessionId) {
+      const viva = await getVivaSession(Number(vivaSessionId));
+      if (viva?.final_report) {
+        weakTopics = viva.final_report.weakTopics || [];
+        reviseList = viva.final_report.reviseList || [];
+      }
+    }
+
+    const improvements = await generateImprovements({
+      owner: saved.owner,
+      repo: saved.repo,
+      commitSha: saved.commit_sha,
+      analysis: saved.analysis_json,
+      weakTopics,
+      reviseList,
+      filesAnalyzed: saved.files_analyzed,
+    });
+
+    const plan = await createImprovementPlan({
+      owner: saved.owner,
+      repo: saved.repo,
+      commitSha: saved.commit_sha,
+      vivaSessionId: vivaSessionId ? Number(vivaSessionId) : null,
+      improvements,
+    });
+
+    return res.json({ plan });
+  } catch (error) {
+    if (error instanceof AppError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
+    console.error('[improvements/generate] Unexpected error:', error);
+    return res.status(500).json({ error: 'Unexpected server error while generating improvements.' });
+  }
+});
+
+app.post('/api/improvements/:id/recheck', async (req, res) => {
+  try {
+    const planId = Number(req.params.id);
+    if (!Number.isInteger(planId) || planId <= 0) {
+      throw new AppError('Invalid improvement plan ID.', 400);
+    }
+
+    const plan = await getImprovementPlan(planId);
+    if (!plan) {
+      throw new AppError('Improvement plan not found.', 404);
+    }
+
+    const repoInfo = await fetchRepoMetadataAndTree(plan.owner, plan.repo);
+    const oldCommitSha = plan.commit_sha;
+
+    let weakTopics = [];
+    let reviseList = [];
+    if (plan.viva_session_id) {
+      const viva = await getVivaSession(plan.viva_session_id);
+      if (viva?.final_report) {
+        weakTopics = viva.final_report.weakTopics || [];
+        reviseList = viva.final_report.reviseList || [];
+      }
+    }
+
+    const cached = await getCachedAnalysis(plan.owner, plan.repo, repoInfo.commitSha);
+
+    const improvements = await generateImprovements({
+      owner: plan.owner,
+      repo: plan.repo,
+      commitSha: repoInfo.commitSha,
+      analysis: cached?.analysis_json || null,
+      weakTopics,
+      reviseList,
+      filesAnalyzed: repoInfo.selectedFiles.map((f) => ({ path: f.path, size: f.size })),
+      allPaths: repoInfo.allPaths,
+    });
+
+    const updated = await updateImprovementPlan(planId, {
+      commitSha: repoInfo.commitSha,
+      improvements,
+    });
+
+    return res.json({
+      plan: updated,
+      changed: oldCommitSha !== repoInfo.commitSha,
+      previousCommitSha: oldCommitSha,
+      latestCommitSha: repoInfo.commitSha,
+    });
+  } catch (error) {
+    if (error instanceof AppError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
+    console.error('[improvements/recheck] Unexpected error:', error);
+    return res.status(500).json({ error: 'Unexpected server error while rechecking latest code.' });
+  }
+});
+
+app.post('/api/improvements/:id/disagree', async (req, res) => {
+  try {
+    const planId = Number(req.params.id);
+    const { itemIndex, reason } = req.body || {};
+
+    if (!Number.isInteger(planId) || planId <= 0) {
+      throw new AppError('Invalid improvement plan ID.', 400);
+    }
+
+    const plan = await getImprovementPlan(planId);
+    if (!plan) {
+      throw new AppError('Improvement plan not found.', 404);
+    }
+
+    const idx = Number(itemIndex);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= (plan.improvements || []).length) {
+      throw new AppError('Invalid improvement item index.', 400);
+    }
+
+    const existing = Array.isArray(plan.disputed_items) ? [...plan.disputed_items] : [];
+    const filtered = existing.filter((d) => d.itemIndex !== idx);
+    filtered.push({
+      itemIndex: idx,
+      reason: typeof reason === 'string' && reason.trim() ? reason.trim() : 'Marked as wrong by student.',
+      disputedAt: new Date().toISOString(),
+    });
+
+    const updated = await updateImprovementDisputes(planId, filtered);
+    return res.json({ plan: updated });
+  } catch (error) {
+    if (error instanceof AppError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
+    console.error('[improvements/disagree] Unexpected error:', error);
+    return res.status(500).json({ error: 'Unexpected server error while saving feedback.' });
   }
 });
 

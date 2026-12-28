@@ -59,6 +59,20 @@ export async function connectDB() {
       )
     `);
 
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS improvement_plans (
+        id SERIAL PRIMARY KEY,
+        owner TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        commit_sha TEXT NOT NULL,
+        viva_session_id INTEGER,
+        improvements JSONB NOT NULL,
+        disputed_items JSONB NOT NULL DEFAULT '[]'::jsonb,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+
     isConnected = true;
     lastConnectionError = null;
     console.log('[db] Connected to Supabase PostgreSQL');
@@ -186,6 +200,75 @@ export async function completeVivaSession(sessionId, finalReport) {
      WHERE id = $1
      RETURNING id, owner, repo, commit_sha, questions, answers, final_report, status, created_at, updated_at`,
     [sessionId, JSON.stringify(finalReport)]
+  );
+
+  return result.rows[0] || null;
+}
+
+export async function createImprovementPlan({
+  owner,
+  repo,
+  commitSha,
+  vivaSessionId = null,
+  improvements,
+}) {
+  if (!pool || !isConnected) {
+    throw new Error('Database is not connected.');
+  }
+
+  const result = await pool.query(
+    `INSERT INTO improvement_plans (owner, repo, commit_sha, viva_session_id, improvements, disputed_items)
+     VALUES ($1, $2, $3, $4, $5::jsonb, '[]'::jsonb)
+     RETURNING id, owner, repo, commit_sha, viva_session_id, improvements, disputed_items, created_at, updated_at`,
+    [owner.toLowerCase(), repo.toLowerCase(), commitSha, vivaSessionId, JSON.stringify(improvements)]
+  );
+
+  return result.rows[0];
+}
+
+export async function getImprovementPlan(planId) {
+  if (!pool || !isConnected) {
+    throw new Error('Database is not connected.');
+  }
+
+  const result = await pool.query(
+    `SELECT id, owner, repo, commit_sha, viva_session_id, improvements, disputed_items, created_at, updated_at
+     FROM improvement_plans
+     WHERE id = $1
+     LIMIT 1`,
+    [planId]
+  );
+
+  return result.rows[0] || null;
+}
+
+export async function updateImprovementPlan(planId, { commitSha, improvements }) {
+  if (!pool || !isConnected) {
+    throw new Error('Database is not connected.');
+  }
+
+  const result = await pool.query(
+    `UPDATE improvement_plans
+     SET commit_sha = $2, improvements = $3::jsonb, disputed_items = '[]'::jsonb, updated_at = NOW()
+     WHERE id = $1
+     RETURNING id, owner, repo, commit_sha, viva_session_id, improvements, disputed_items, created_at, updated_at`,
+    [planId, commitSha, JSON.stringify(improvements)]
+  );
+
+  return result.rows[0] || null;
+}
+
+export async function updateImprovementDisputes(planId, disputedItems) {
+  if (!pool || !isConnected) {
+    throw new Error('Database is not connected.');
+  }
+
+  const result = await pool.query(
+    `UPDATE improvement_plans
+     SET disputed_items = $2::jsonb, updated_at = NOW()
+     WHERE id = $1
+     RETURNING id, owner, repo, commit_sha, viva_session_id, improvements, disputed_items, created_at, updated_at`,
+    [planId, JSON.stringify(disputedItems)]
   );
 
   return result.rows[0] || null;

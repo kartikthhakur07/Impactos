@@ -1,20 +1,7 @@
 import { AppError } from './githubService.js';
+import { callGroqJson } from './aiClient.js';
 
 const MAX_SNIPPET_LINES = 90;
-
-function getGeminiConfig() {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  const model = process.env.GEMINI_MODEL?.trim() || 'gemini-flash-latest';
-
-  if (!apiKey) {
-    throw new AppError(
-      'GEMINI_API_KEY is not set in server/.env. Add your Gemini API key to use the viva.',
-      500
-    );
-  }
-
-  return { apiKey, model };
-}
 
 function sanitizeCodeForPrompt(text) {
   return String(text || '')
@@ -31,68 +18,8 @@ function trimSnippet(content) {
 }
 
 async function callGeminiJson({ systemInstruction, userPrompt, temperature = 0.2 }) {
-  const { apiKey, model } = getGeminiConfig();
-
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-    model
-  )}:generateContent?key=${encodeURIComponent(apiKey)}`;
-
-  const response = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: {
-        parts: [{ text: systemInstruction }],
-      },
-      contents: [
-        {
-          role: 'user',
-          parts: [{ text: userPrompt }],
-        },
-      ],
-      generationConfig: {
-        temperature,
-        responseMimeType: 'application/json',
-      },
-    }),
-  });
-
-  if (response.status === 429) {
-    throw new AppError(
-      'Gemini API rate limit reached on the free tier. Please wait a minute and try again.',
-      429
-    );
-  }
-
-  if (response.status === 401 || response.status === 403) {
-    throw new AppError('Gemini API key was rejected. Check GEMINI_API_KEY in server/.env.', 502);
-  }
-
-  if (!response.ok) {
-    const errText = await response.text().catch(() => '');
-    throw new AppError(
-      `Gemini API failed (${response.status}). ${errText ? errText.slice(0, 160) : ''}`.trim(),
-      502
-    );
-  }
-
-  const payload = await response.json();
-  const rawText = payload?.candidates?.[0]?.content?.parts?.[0]?.text;
-
-  if (typeof rawText !== 'string' || !rawText.trim()) {
-    throw new AppError('Gemini returned an empty response. Please try again.', 502);
-  }
-
-  try {
-    const cleaned = rawText
-      .trim()
-      .replace(/^```json\s*/i, '')
-      .replace(/^```\s*/i, '')
-      .replace(/```\s*$/, '');
-    return JSON.parse(cleaned);
-  } catch {
-    throw new AppError('Gemini returned malformed JSON. Please try again.', 502);
-  }
+  const { data } = await callGroqJson({ systemInstruction, userPrompt, temperature });
+  return data;
 }
 
 async function fetchRawFile(owner, repo, commitSha, filePath) {

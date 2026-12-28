@@ -1,6 +1,6 @@
-const MAX_FILE_BYTES = 50 * 1024; // 50 KB per file
-const MAX_TOTAL_BYTES = 180 * 1024; // 180 KB total across all fetched files
-const MAX_FILES_TO_ANALYZE = 20;
+const MAX_FILE_BYTES = 8 * 1024; // 8 KB per file
+const MAX_TOTAL_BYTES = 20 * 1024; // 20 KB total across all fetched files
+const MAX_FILES_TO_ANALYZE = 10;
 
 const IGNORED_DIRS = [
   'node_modules/',

@@ -397,3 +397,24 @@ code {
   margin: 0;
   padding-left: 1.25rem;
 }
+
+.improvement-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2rem;
+  margin-top: 1.5rem;
+}
+
+.improvement-item {
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.improvement-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}

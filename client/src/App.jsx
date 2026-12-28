@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import VivaPanel from './components/VivaPanel.jsx';
+import ImprovementsPanel from './components/ImprovementsPanel.jsx';
 
 function parseGitHubRepoUrl(raw) {
   const trimmed = raw.trim();
@@ -36,8 +37,8 @@ function formatSkippedList(skipped) {
     ['envFiles', '.env files'],
     ['lockFiles', 'Lock files'],
     ['imagesOrBinary', 'Images and binary files'],
-    ['tooLarge', 'Files over 50 KB'],
-    ['overFileLimit', 'Extra files beyond the 20-file / 180 KB limit'],
+    ['tooLarge', 'Files over 8 KB'],
+    ['overFileLimit', 'Extra files beyond the 10-file / 20 KB limit'],
   ];
 
   return labels
@@ -53,6 +54,7 @@ export default function App() {
   const [repoUrl, setRepoUrl] = useState('');
   const [analyzeState, setAnalyzeState] = useState({ status: 'empty', data: null, error: '' });
   const [vivaState, setVivaState] = useState({ status: 'idle', session: null, error: '' });
+  const [impState, setImpState] = useState({ status: 'idle', plan: null, error: '' });
   const [health, setHealth] = useState({ status: 'loading', data: null, error: null });
 
   async function checkHealth() {
@@ -88,6 +90,7 @@ export default function App() {
 
     setAnalyzeState({ status: 'loading', data: null, error: '' });
     setVivaState({ status: 'idle', session: null, error: '' });
+    setImpState({ status: 'idle', plan: null, error: '' });
 
     try {
       const response = await fetch('/api/analyze', {
@@ -139,6 +142,35 @@ export default function App() {
     }
   }
 
+  async function openImprovements(vivaSessionId = null) {
+    if (!analyzeState.data) return;
+    setImpState({ status: 'loading', plan: null, error: '' });
+    try {
+      const response = await fetch('/api/improvements/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          owner: analyzeState.data.owner,
+          repo: analyzeState.data.repo,
+          commitSha: analyzeState.data.commitSha,
+          vivaSessionId,
+        }),
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        throw new Error(payload?.error || 'Could not generate improvements.');
+      }
+      setVivaState({ status: 'idle', session: null, error: '' });
+      setImpState({ status: 'active', plan: payload.plan, error: '' });
+    } catch (err) {
+      setImpState({
+        status: 'error',
+        plan: null,
+        error: err.message || 'Could not generate improvements.',
+      });
+    }
+  }
+
   const result = analyzeState.data;
   const skippedItems = formatSkippedList(result?.skipped);
 
@@ -182,7 +214,7 @@ export default function App() {
           </div>
 
           <p className="disclosure">
-            Privacy notice: Impactos uses the Gemini API free tier. Code sent for analysis may be used by Google to improve its products. Only submit public repositories.
+            Privacy notice: Impactos uses the Groq API free tier. Code sent for analysis may be logged or used by the provider according to its free-tier terms. Only submit public repositories.
           </p>
 
           {analyzeState.status === 'empty' && (
@@ -202,14 +234,22 @@ export default function App() {
           )}
         </form>
 
-        {analyzeState.status === 'ready' && result && vivaState.status === 'active' && vivaState.session && (
-          <VivaPanel
-            session={vivaState.session}
-            onExit={() => setVivaState({ status: 'idle', session: null, error: '' })}
+        {analyzeState.status === 'ready' && result && impState.status === 'active' && impState.plan && (
+          <ImprovementsPanel
+            plan={impState.plan}
+            onExit={() => setImpState({ status: 'idle', plan: null, error: '' })}
           />
         )}
 
-        {analyzeState.status === 'ready' && result && vivaState.status !== 'active' && (
+        {analyzeState.status === 'ready' && result && impState.status !== 'active' && vivaState.status === 'active' && vivaState.session && (
+          <VivaPanel
+            session={vivaState.session}
+            onExit={() => setVivaState({ status: 'idle', session: null, error: '' })}
+            onOpenImprovements={(vivaId) => openImprovements(vivaId)}
+          />
+        )}
+
+        {analyzeState.status === 'ready' && result && impState.status !== 'active' && vivaState.status !== 'active' && (
           <article className="analysis">
             <div className="analysis-meta">
               <span>
@@ -225,19 +265,36 @@ export default function App() {
             </div>
 
             <div className="viva-cta-row">
-              <button
-                type="button"
-                className="button"
-                disabled={vivaState.status === 'loading'}
-                onClick={startViva}
-              >
-                {vivaState.status === 'loading'
-                  ? 'Preparing 5 viva questions...'
-                  : 'Start 5-question viva'}
-              </button>
+              <div className="viva-actions">
+                <button
+                  type="button"
+                  className="button"
+                  disabled={vivaState.status === 'loading' || impState.status === 'loading'}
+                  onClick={startViva}
+                >
+                  {vivaState.status === 'loading'
+                    ? 'Preparing 5 viva questions...'
+                    : 'Start 5-question viva'}
+                </button>
+                <button
+                  type="button"
+                  className="button-secondary"
+                  disabled={vivaState.status === 'loading' || impState.status === 'loading'}
+                  onClick={() => openImprovements(null)}
+                >
+                  {impState.status === 'loading'
+                    ? 'Finding improvements...'
+                    : 'Get improvements (max 3)'}
+                </button>
+              </div>
               {vivaState.status === 'error' && (
                 <p className="state-message state-error" role="alert">
                   {vivaState.error}
+                </p>
+              )}
+              {impState.status === 'error' && (
+                <p className="state-message state-error" role="alert">
+                  {impState.error}
                 </p>
               )}
             </div>
@@ -352,7 +409,7 @@ export default function App() {
                 {health.data.database}
               </span>
               {health.data.databaseError ? ` (${health.data.databaseError})` : ''}
-              {!health.data.geminiConfigured ? ' · Gemini key missing' : ''}
+              {!health.data.aiConfigured ? ' · AI key missing' : ''}
             </span>
           )}
         </div>

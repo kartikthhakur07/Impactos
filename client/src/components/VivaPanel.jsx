@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-export default function VivaPanel({ session: initialSession, onExit }) {
+export default function VivaPanel({ session: initialSession, onExit, onOpenImprovements }) {
   const [session, setSession] = useState(initialSession);
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answerText, setAnswerText] = useState('');
@@ -28,9 +28,20 @@ export default function VivaPanel({ session: initialSession, onExit }) {
               {session.owner}/{session.repo}
             </h2>
           </div>
-          <button type="button" className="status-link" onClick={onExit}>
-            Back to analysis
-          </button>
+          <div className="viva-actions">
+            {onOpenImprovements && (
+              <button
+                type="button"
+                className="button"
+                onClick={() => onOpenImprovements(session.id)}
+              >
+                Get improvements (max 3)
+              </button>
+            )}
+            <button type="button" className="status-link" onClick={onExit}>
+              Back to analysis
+            </button>
+          </div>
         </div>
 
         <div className="section">
