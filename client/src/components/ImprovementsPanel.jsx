@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-export default function ImprovementsPanel({ plan: initialPlan, onExit }) {
+export default function ImprovementsPanel({ plan: initialPlan, onExit, onPlanTasks }) {
   const [plan, setPlan] = useState(initialPlan);
   const [loading, setLoading] = useState(false);
   const [recheckNotice, setRecheckNotice] = useState('');
@@ -140,6 +140,22 @@ export default function ImprovementsPanel({ plan: initialPlan, onExit }) {
                 </div>
 
                 <div className="viva-actions">
+                  {onPlanTasks && (
+                    <button
+                      type="button"
+                      className="button"
+                      disabled={loading}
+                      onClick={() =>
+                        onPlanTasks({
+                          owner: plan.owner,
+                          repo: plan.repo,
+                          improvement: item,
+                        })
+                      }
+                    >
+                      Plan daily tasks
+                    </button>
+                  )}
                   {dispute ? (
                     <span className="disputed-note">Marked as wrong: {dispute.reason}</span>
                   ) : (

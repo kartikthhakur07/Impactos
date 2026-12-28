@@ -106,6 +106,58 @@ export async function connectDB() {
 
     await pool.query(`ALTER TABLE improvement_plans ADD COLUMN IF NOT EXISTS user_id INTEGER`);
 
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS daily_plans (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER,
+        owner TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        improvement_title TEXT NOT NULL,
+        improvement_file TEXT NOT NULL,
+        free_days JSONB NOT NULL,
+        minutes_per_day INTEGER NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS daily_tasks (
+        id SERIAL PRIMARY KEY,
+        plan_id INTEGER NOT NULL REFERENCES daily_plans(id) ON DELETE CASCADE,
+        user_id INTEGER,
+        title TEXT NOT NULL,
+        done_when TEXT NOT NULL,
+        estimated_minutes INTEGER NOT NULL,
+        scheduled_date DATE NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        completed_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS reminder_settings (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER UNIQUE,
+        email TEXT NOT NULL,
+        enabled BOOLEAN NOT NULL DEFAULT TRUE,
+        send_hour_ist INTEGER NOT NULL DEFAULT 19,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS reminder_logs (
+        id SERIAL PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        ist_date TEXT NOT NULL,
+        task_count INTEGER NOT NULL,
+        sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (user_id, ist_date)
+      )
+    `);
+
     isConnected = true;
     lastConnectionError = null;
     console.log('[db] Connected to Supabase PostgreSQL');
@@ -433,4 +485,223 @@ export async function deleteUserProject(projectId, userId) {
   );
 
   return row;
+}
+
+export async function createDailyPlanWithTasks({
+  userId,
+  owner,
+  repo,
+  improvementTitle,
+  improvementFile,
+  freeDays,
+  minutesPerDay,
+  tasks,
+}) {
+  if (!pool || !isConnected) {
+    throw new Error('Database is not connected.');
+  }
+
+  const planRes = await pool.query(
+    `INSERT INTO daily_plans (
+       user_id, owner, repo, improvement_title, improvement_file, free_days, minutes_per_day
+     )
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+     RETURNING id, user_id, owner, repo, improvement_title, improvement_file, free_days, minutes_per_day, created_at`,
+    [
+      userId,
+      owner.toLowerCase(),
+      repo.toLowerCase(),
+      improvementTitle,
+      improvementFile,
+      JSON.stringify(freeDays),
+      minutesPerDay,
+    ]
+  );
+
+  const plan = planRes.rows[0];
+  const createdTasks = [];
+
+  for (const t of tasks) {
+    const taskRes = await pool.query(
+      `INSERT INTO daily_tasks (
+         plan_id, user_id, title, done_when, estimated_minutes, scheduled_date, status
+       )
+       VALUES ($1, $2, $3, $4, $5, $6::date, 'pending')
+       RETURNING id, plan_id, user_id, title, done_when, estimated_minutes, TO_CHAR(scheduled_date, 'YYYY-MM-DD') AS scheduled_date, status, completed_at, created_at`,
+      [plan.id, userId, t.title, t.doneWhen, t.estimatedMinutes, t.scheduledDate]
+    );
+    createdTasks.push(taskRes.rows[0]);
+  }
+
+  return { plan, tasks: createdTasks };
+}
+
+export async function getPlannerDataForUser(userId) {
+  if (!pool || !isConnected) {
+    throw new Error('Database is not connected.');
+  }
+
+  const plansRes = await pool.query(
+    `SELECT id, user_id, owner, repo, improvement_title, improvement_file, free_days, minutes_per_day, created_at
+     FROM daily_plans
+     WHERE user_id = $1
+     ORDER BY created_at DESC`,
+    [userId]
+  );
+
+  const tasksRes = await pool.query(
+    `SELECT dt.id, dt.plan_id, dt.user_id, dt.title, dt.done_when, dt.estimated_minutes,
+            TO_CHAR(dt.scheduled_date, 'YYYY-MM-DD') AS scheduled_date,
+            dt.status, dt.completed_at, dt.created_at,
+            dp.owner, dp.repo, dp.improvement_file
+     FROM daily_tasks dt
+     JOIN daily_plans dp ON dp.id = dt.plan_id
+     WHERE dt.user_id = $1
+     ORDER BY dt.scheduled_date ASC, dt.id ASC`,
+    [userId]
+  );
+
+  const settingsRes = await pool.query(
+    `SELECT user_id, email, enabled, send_hour_ist, updated_at
+     FROM reminder_settings
+     WHERE user_id = $1
+     LIMIT 1`,
+    [userId]
+  );
+
+  return {
+    plans: plansRes.rows,
+    tasks: tasksRes.rows,
+    reminderSettings: settingsRes.rows[0] || null,
+  };
+}
+
+export async function updateDailyTask(taskId, userId, { status, scheduledDate }) {
+  if (!pool || !isConnected) {
+    throw new Error('Database is not connected.');
+  }
+
+  const existingRes = await pool.query(
+    `SELECT id, user_id, status FROM daily_tasks WHERE id = $1 LIMIT 1`,
+    [taskId]
+  );
+
+  const existing = existingRes.rows[0];
+  if (!existing) return { notFound: true };
+  if (existing.user_id !== userId) return { forbidden: true };
+
+  const nextStatus = status || existing.status;
+  const completedAtExpr =
+    nextStatus === 'done'
+      ? existing.status === 'done'
+        ? 'completed_at'
+        : 'NOW()'
+      : 'NULL';
+
+  const updated = await pool.query(
+    `UPDATE daily_tasks
+     SET status = $3,
+         scheduled_date = COALESCE($4::date, scheduled_date),
+         completed_at = ${completedAtExpr},
+         updated_at = NOW()
+     WHERE id = $1 AND user_id = $2
+     RETURNING id, plan_id, user_id, title, done_when, estimated_minutes,
+               TO_CHAR(scheduled_date, 'YYYY-MM-DD') AS scheduled_date,
+               status, completed_at`,
+    [taskId, userId, nextStatus, scheduledDate || null]
+  );
+
+  return { task: updated.rows[0] };
+}
+
+export async function deleteDailyTask(taskId, userId) {
+  if (!pool || !isConnected) {
+    throw new Error('Database is not connected.');
+  }
+
+  const existingRes = await pool.query(
+    `SELECT id, user_id FROM daily_tasks WHERE id = $1 LIMIT 1`,
+    [taskId]
+  );
+  const existing = existingRes.rows[0];
+  if (!existing) return { notFound: true };
+  if (existing.user_id !== userId) return { forbidden: true };
+
+  await pool.query(`DELETE FROM daily_tasks WHERE id = $1 AND user_id = $2`, [taskId, userId]);
+  return { ok: true };
+}
+
+export async function upsertReminderSettings(userId, { email, enabled, sendHourIst = 19 }) {
+  if (!pool || !isConnected) {
+    throw new Error('Database is not connected.');
+  }
+
+  const res = await pool.query(
+    `INSERT INTO reminder_settings (user_id, email, enabled, send_hour_ist)
+     VALUES ($1, $2, $3, $4)
+     ON CONFLICT (user_id) DO UPDATE
+       SET email = EXCLUDED.email,
+           enabled = EXCLUDED.enabled,
+           send_hour_ist = EXCLUDED.send_hour_ist,
+           updated_at = NOW()
+     RETURNING user_id, email, enabled, send_hour_ist, updated_at`,
+    [userId, email, Boolean(enabled), sendHourIst]
+  );
+
+  return res.rows[0];
+}
+
+export async function getUsersDueForEveningReminder(istDate, targetUserId = null) {
+  if (!pool || !isConnected) {
+    throw new Error('Database is not connected.');
+  }
+
+  const params = [istDate];
+  let userFilter = '';
+  if (targetUserId) {
+    params.push(targetUserId);
+    userFilter = `AND rs.user_id = $2`;
+  }
+
+  const res = await pool.query(
+    `SELECT rs.user_id, rs.email, rs.send_hour_ist,
+            json_agg(
+              json_build_object(
+                'id', dt.id,
+                'title', dt.title,
+                'doneWhen', dt.done_when,
+                'estimatedMinutes', dt.estimated_minutes
+              )
+              ORDER BY dt.id ASC
+            ) AS pending_tasks
+     FROM reminder_settings rs
+     JOIN daily_tasks dt
+       ON dt.user_id = rs.user_id
+      AND dt.status = 'pending'
+      AND TO_CHAR(dt.scheduled_date, 'YYYY-MM-DD') = $1
+     LEFT JOIN reminder_logs rl
+       ON rl.user_id = rs.user_id
+      AND rl.ist_date = $1
+     WHERE rs.enabled = TRUE
+       AND rl.id IS NULL
+       ${userFilter}
+     GROUP BY rs.user_id, rs.email, rs.send_hour_ist`,
+    params
+  );
+
+  return res.rows;
+}
+
+export async function recordReminderSent(userId, istDate, taskCount) {
+  if (!pool || !isConnected) return false;
+
+  const res = await pool.query(
+    `INSERT INTO reminder_logs (user_id, ist_date, task_count)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (user_id, ist_date) DO NOTHING
+     RETURNING id`,
+    [userId, istDate, taskCount]
+  );
+
+  return res.rows.length > 0;
 }

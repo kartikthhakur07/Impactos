@@ -488,3 +488,84 @@ code {
   gap: 0.625rem;
   margin: 0.5rem 0 1rem;
 }
+
+.planner-setup {
+  padding: 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #ffffff;
+}
+
+.days-row {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.day-chip {
+  padding: 0.35rem 0.65rem;
+  font-size: 0.8125rem;
+  font-family: inherit;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #ffffff;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.day-chip-active {
+  background: var(--text);
+  color: #ffffff;
+  border-color: var(--text);
+}
+
+.date-input {
+  max-width: 170px;
+  padding: 0.45rem 0.6rem;
+  font-size: 0.8125rem;
+}
+
+.hour-select {
+  max-width: 150px;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+}
+
+.task-done {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+
+.heatmap-grid {
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  gap: 4px;
+  max-width: 340px;
+}
+
+.heatmap-cell {
+  aspect-ratio: 1;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+}
+
+.heatmap-l0 {
+  background: #ffffff;
+}
+
+.heatmap-l1 {
+  background: #bbf7d0;
+}
+
+.heatmap-l2 {
+  background: #4ade80;
+}
+
+.heatmap-l3 {
+  background: #15803d;
+}

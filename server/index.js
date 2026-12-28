@@ -19,6 +19,13 @@ import {
   upsertUserProject,
   getUserProfileData,
   deleteUserProject,
+  createDailyPlanWithTasks,
+  getPlannerDataForUser,
+  updateDailyTask,
+  deleteDailyTask,
+  upsertReminderSettings,
+  getUsersDueForEveningReminder,
+  recordReminderSent,
 } from './db.js';
 import {
   SESSION_COOKIE_NAME,
@@ -28,6 +35,14 @@ import {
   attachUser,
   requireAuth,
 } from './services/authService.js';
+import {
+  getDatePartsIST,
+  scheduleTasksOnFreeDays,
+  suggestRescheduleDate,
+  computeHeatmapAndStreak,
+  generateSmallTasksFromImprovement,
+} from './services/plannerService.js';
+import { isSmtpConfigured, sendEveningReminderEmail } from './services/emailService.js';
 import {
   AppError,
   parseGitHubUrl,
@@ -716,6 +731,238 @@ app.post('/api/improvements/:id/disagree', async (req, res) => {
     }
     console.error('[improvements/disagree] Unexpected error:', error);
     return res.status(500).json({ error: 'Unexpected server error while saving feedback.' });
+  }
+});
+
+app.get('/api/planner', requireAuth, async (req, res) => {
+  try {
+    const { istDate: todayIST } = getDatePartsIST();
+    const { plans, tasks, reminderSettings } = await getPlannerDataForUser(req.user.id);
+
+    const activeFreeDays = plans[0]?.free_days || [1, 2, 3, 4, 5];
+    const todayTasks = tasks.filter((t) => t.scheduled_date === todayIST && t.status === 'pending');
+
+    const missedTasks = tasks
+      .filter((t) => t.scheduled_date < todayIST && t.status === 'pending')
+      .map((t) => ({
+        ...t,
+        suggestedDate: suggestRescheduleDate({
+          taskMinutes: t.estimated_minutes,
+          existingTasks: tasks,
+          freeDays: activeFreeDays,
+          todayIST,
+        }),
+      }));
+
+    const { heatmapDays, streak } = computeHeatmapAndStreak({
+      tasks,
+      freeDays: activeFreeDays,
+      todayIST,
+    });
+
+    return res.json({
+      todayIST,
+      plans,
+      tasks,
+      todayTasks,
+      missedTasks,
+      heatmapDays,
+      streak,
+      reminderSettings,
+      smtpConfigured: isSmtpConfigured(),
+    });
+  } catch (error) {
+    console.error('[planner/get] Error:', error);
+    return res.status(500).json({ error: 'Could not load your daily planner.' });
+  }
+});
+
+app.post('/api/planner/create', requireAuth, async (req, res) => {
+  try {
+    const { owner, repo, improvement, freeDays, minutesPerDay } = req.body || {};
+    if (!owner || !repo || !improvement) {
+      throw new AppError('owner, repo, and improvement are required.', 400);
+    }
+
+    const validDays = Array.isArray(freeDays)
+      ? freeDays.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)
+      : [];
+    if (validDays.length === 0) {
+      throw new AppError('Please choose at least one free day of the week.', 400);
+    }
+
+    const mins = Number(minutesPerDay);
+    if (!Number.isInteger(mins) || mins < 10 || mins > 240) {
+      throw new AppError('Minutes per day must be between 10 and 240.', 400);
+    }
+
+    const rawTasks = await generateSmallTasksFromImprovement({
+      owner,
+      repo,
+      improvement,
+      minutesPerDay: mins,
+    });
+
+    const { istDate: todayIST } = getDatePartsIST();
+    const scheduledTasks = scheduleTasksOnFreeDays({
+      rawTasks,
+      freeDays: validDays,
+      minutesPerDay: mins,
+      startDate: todayIST,
+    });
+
+    const created = await createDailyPlanWithTasks({
+      userId: req.user.id,
+      owner,
+      repo,
+      improvementTitle: improvement.problem,
+      improvementFile: improvement.file,
+      freeDays: validDays,
+      minutesPerDay: mins,
+      tasks: scheduledTasks,
+    });
+
+    return res.json(created);
+  } catch (error) {
+    if (error instanceof AppError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
+    console.error('[planner/create] Error:', error);
+    return res.status(500).json({ error: 'Could not create daily plan.' });
+  }
+});
+
+app.patch('/api/planner/tasks/:id', requireAuth, async (req, res) => {
+  try {
+    const taskId = Number(req.params.id);
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      throw new AppError('Invalid task ID.', 400);
+    }
+
+    const { status, scheduledDate } = req.body || {};
+    if (status && status !== 'pending' && status !== 'done') {
+      throw new AppError('status must be "pending" or "done".', 400);
+    }
+    if (scheduledDate && !/^\d{4}-\d{2}-\d{2}$/.test(scheduledDate)) {
+      throw new AppError('scheduledDate must be in YYYY-MM-DD format.', 400);
+    }
+
+    const result = await updateDailyTask(taskId, req.user.id, { status, scheduledDate });
+    if (result.notFound) throw new AppError('Task not found.', 404);
+    if (result.forbidden) throw new AppError('You do not have permission to edit this task.', 403);
+
+    return res.json({ task: result.task });
+  } catch (error) {
+    if (error instanceof AppError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
+    console.error('[planner/task/patch] Error:', error);
+    return res.status(500).json({ error: 'Could not update task.' });
+  }
+});
+
+app.delete('/api/planner/tasks/:id', requireAuth, async (req, res) => {
+  try {
+    const taskId = Number(req.params.id);
+    if (!Number.isInteger(taskId) || taskId <= 0) {
+      throw new AppError('Invalid task ID.', 400);
+    }
+
+    const result = await deleteDailyTask(taskId, req.user.id);
+    if (result.notFound) throw new AppError('Task not found.', 404);
+    if (result.forbidden) throw new AppError('You do not have permission to delete this task.', 403);
+
+    return res.json({ ok: true });
+  } catch (error) {
+    if (error instanceof AppError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
+    console.error('[planner/task/delete] Error:', error);
+    return res.status(500).json({ error: 'Could not delete task.' });
+  }
+});
+
+app.put('/api/reminders/settings', requireAuth, async (req, res) => {
+  try {
+    const { email, enabled, sendHourIst = 19 } = req.body || {};
+    const trimmedEmail = typeof email === 'string' ? email.trim() : '';
+
+    if (enabled && (!trimmedEmail || !trimmedEmail.includes('@'))) {
+      throw new AppError('Please enter a valid email address to enable reminders.', 400);
+    }
+
+    const hour = Number(sendHourIst);
+    if (!Number.isInteger(hour) || hour < 16 || hour > 22) {
+      throw new AppError('Evening reminder hour must be between 16 (4 PM) and 22 (10 PM) IST.', 400);
+    }
+
+    const settings = await upsertReminderSettings(req.user.id, {
+      email: trimmedEmail,
+      enabled: Boolean(enabled),
+      sendHourIst: hour,
+    });
+
+    return res.json({ settings });
+  } catch (error) {
+    if (error instanceof AppError) {
+      return res.status(error.statusCode).json({ error: error.message });
+    }
+    console.error('[reminders/settings] Error:', error);
+    return res.status(500).json({ error: 'Could not save reminder settings.' });
+  }
+});
+
+app.post('/api/reminders/run-evening', async (req, res) => {
+  try {
+    const cronSecret = process.env.CRON_SECRET?.trim();
+    const providedSecret = req.headers['x-cron-secret'];
+    const isCronCall = Boolean(cronSecret && providedSecret === cronSecret);
+
+    if (!isCronCall && !req.user) {
+      return res.status(401).json({ error: 'Unauthorized.' });
+    }
+
+    const force = Boolean(req.body?.force && req.user);
+    const { istDate, hourIST } = getDatePartsIST();
+    const targetUserId = isCronCall ? null : req.user.id;
+
+    const dueUsers = await getUsersDueForEveningReminder(istDate, targetUserId);
+    const results = [];
+
+    for (const u of dueUsers) {
+      if (!force && hourIST < u.send_hour_ist) {
+        results.push({
+          userId: u.user_id,
+          status: 'skipped_before_evening_hour',
+          hourIST,
+          sendHourIst: u.send_hour_ist,
+        });
+        continue;
+      }
+
+      const sendOutcome = await sendEveningReminderEmail({
+        to: u.email,
+        istDate,
+        pendingTasks: u.pending_tasks,
+      });
+
+      if (sendOutcome.sent) {
+        await recordReminderSent(u.user_id, istDate, u.pending_tasks.length);
+        results.push({ userId: u.user_id, status: 'sent', count: u.pending_tasks.length });
+      } else {
+        results.push({ userId: u.user_id, status: 'not_sent', reason: sendOutcome.reason });
+      }
+    }
+
+    return res.json({
+      istDate,
+      hourIST,
+      checked: dueUsers.length,
+      results,
+    });
+  } catch (error) {
+    console.error('[reminders/run-evening] Error:', error);
+    return res.status(500).json({ error: 'Could not run evening reminder job.' });
   }
 });
 

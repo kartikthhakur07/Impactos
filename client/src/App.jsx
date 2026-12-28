@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import VivaPanel from './components/VivaPanel.jsx';
 import ImprovementsPanel from './components/ImprovementsPanel.jsx';
 import ProfilePanel from './components/ProfilePanel.jsx';
+import PlannerPanel from './components/PlannerPanel.jsx';
 
 function parseGitHubRepoUrl(raw) {
   const trimmed = raw.trim();
@@ -54,6 +55,7 @@ function formatSkippedList(skipped) {
 export default function App() {
   const [repoUrl, setRepoUrl] = useState('');
   const [view, setView] = useState('analyze');
+  const [pendingImprovement, setPendingImprovement] = useState(null);
   const [auth, setAuth] = useState({ status: 'loading', user: null, error: '' });
   const [myRepos, setMyRepos] = useState({ status: 'idle', repos: [], error: '' });
   const [analyzeState, setAnalyzeState] = useState({ status: 'empty', data: null, error: '' });
@@ -245,6 +247,13 @@ export default function App() {
                 >
                   Profile
                 </button>
+                <button
+                  type="button"
+                  className={`nav-link ${view === 'planner' ? 'nav-active' : ''}`}
+                  onClick={() => setView('planner')}
+                >
+                  Planner
+                </button>
                 <span className="user-pill">@{auth.user.username}</span>
                 <button type="button" className="status-link" onClick={handleLogout}>
                   Logout
@@ -264,7 +273,13 @@ export default function App() {
           </p>
         )}
 
-        {view === 'profile' && auth.user ? (
+        {view === 'planner' && auth.user ? (
+          <PlannerPanel
+            user={auth.user}
+            pendingImprovement={pendingImprovement}
+            onClearPendingImprovement={() => setPendingImprovement(null)}
+          />
+        ) : view === 'profile' && auth.user ? (
           <ProfilePanel
             user={auth.user}
             onSelectRepoUrl={(url) => {
@@ -368,6 +383,14 @@ export default function App() {
           <ImprovementsPanel
             plan={impState.plan}
             onExit={() => setImpState({ status: 'idle', plan: null, error: '' })}
+            onPlanTasks={
+              auth.user
+                ? (payload) => {
+                    setPendingImprovement(payload);
+                    setView('planner');
+                  }
+                : null
+            }
           />
         )}
 
