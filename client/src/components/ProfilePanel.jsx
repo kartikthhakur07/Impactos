@@ -12,9 +12,9 @@ export default function ProfilePanel({ user, onSelectRepoUrl, onLogout }) {
   const [deletingId, setDeletingId] = useState(null);
   const [vivaMode, setVivaMode] = useState(() => {
     try {
-      return localStorage.getItem('impactos_viva_mode') || 'typing';
+      return localStorage.getItem('impactos_viva_mode') || 'voice';
     } catch {
-      return 'typing';
+      return 'voice';
     }
   });
 

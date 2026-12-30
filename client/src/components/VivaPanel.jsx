@@ -21,7 +21,15 @@ export default function VivaPanel({ session: initialSession, onExit, onOpenImpro
     'speechSynthesis' in window &&
     Boolean(getSpeechRecognitionCtor());
 
-  const [voiceMode, setVoiceMode] = useState(false);
+  const [voiceMode, setVoiceMode] = useState(() => {
+    if (!speechSupported) return false;
+    try {
+      const saved = localStorage.getItem('impactos_viva_mode');
+      return saved ? saved === 'voice' : true;
+    } catch {
+      return true;
+    }
+  });
   const [voiceStatus, setVoiceStatus] = useState('idle'); // idle | speaking | listening
   const [voiceNotice, setVoiceNotice] = useState('');
   const recognitionRef = useRef(null);
@@ -97,6 +105,14 @@ export default function VivaPanel({ session: initialSession, onExit, onOpenImpro
         stopVoiceActivity();
         setVoiceMode(false);
         setVoiceNotice('Microphone access was denied or unavailable. Switched to typing mode.');
+        return;
+      }
+      if (event.error === 'network') {
+        stopVoiceActivity();
+        setVoiceMode(false);
+        setVoiceNotice(
+          'Browser speech-to-text could not reach the speech service (Brave blocks it by default, or connection is offline). Switched to typing mode — use Chrome/Edge for voice input.'
+        );
         return;
       }
       if (event.error !== 'aborted' && event.error !== 'no-speech') {
