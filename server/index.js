@@ -1,3 +1,4 @@
+
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import express from 'express';
@@ -449,7 +450,7 @@ app.post('/api/analyze', async (req, res) => {
   } catch (error) {
     if (error instanceof AppError) {
       if (error.statusCode >= 400) {
-        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+        console.warn(`[viva/start] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
     }
@@ -573,7 +574,7 @@ app.post('/api/viva/start', async (req, res) => {
   } catch (error) {
     if (error instanceof AppError) {
       if (error.statusCode >= 400) {
-        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+        console.warn(`[viva/start] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
     }
@@ -652,7 +653,7 @@ app.post('/api/viva/:id/answer', async (req, res) => {
   } catch (error) {
     if (error instanceof AppError) {
       if (error.statusCode >= 400) {
-        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+        console.warn(`[viva/answer] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
     }
@@ -694,7 +695,7 @@ app.post('/api/viva/:id/disagree', async (req, res) => {
   } catch (error) {
     if (error instanceof AppError) {
       if (error.statusCode >= 400) {
-        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+        console.warn(`[viva/disagree] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
     }
@@ -726,7 +727,7 @@ app.post('/api/viva/:id/finish', async (req, res) => {
   } catch (error) {
     if (error instanceof AppError) {
       if (error.statusCode >= 400) {
-        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+        console.warn(`[viva/finish] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
     }
@@ -784,7 +785,7 @@ app.post('/api/improvements/generate', async (req, res) => {
   } catch (error) {
     if (error instanceof AppError) {
       if (error.statusCode >= 400) {
-        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+        console.warn(`[viva/answer] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
     }
@@ -846,7 +847,7 @@ app.post('/api/improvements/:id/recheck', async (req, res) => {
   } catch (error) {
     if (error instanceof AppError) {
       if (error.statusCode >= 400) {
-        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+        console.warn(`[viva/disagree] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
     }
@@ -888,7 +889,7 @@ app.post('/api/improvements/:id/disagree', async (req, res) => {
   } catch (error) {
     if (error instanceof AppError) {
       if (error.statusCode >= 400) {
-        console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
+        console.warn(`[viva/finish] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
     }

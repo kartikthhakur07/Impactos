@@ -248,7 +248,7 @@ export default function App() {
   }
 
   async function startViva(targetView = 'tab') {
-    if (!analyzeState.data) return;
+    if (!analyzeState.data || vivaState.status === 'loading') return;
     setVivaState({ status: 'loading', session: null, error: '' });
     try {
       const response = await apiFetch('/api/viva/start', {

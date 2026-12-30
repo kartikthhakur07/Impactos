@@ -30,34 +30,21 @@ const TASK_CONFIG = {
 
 export function getGroqConfig(task = 'analysis') {
   const cfg = TASK_CONFIG[task] || TASK_CONFIG.analysis;
-  const primaryKey = process.env[cfg.keyEnv]?.trim() || process.env.GROQ_API_KEY?.trim();
+  const apiKey = process.env[cfg.keyEnv]?.trim() || process.env.GROQ_API_KEY?.trim();
   const model =
     process.env[cfg.modelEnv]?.trim() ||
     cfg.defaultModel ||
     process.env.GROQ_MODEL?.trim() ||
     'openai/gpt-oss-20b';
 
-  if (!primaryKey) {
+  if (!apiKey) {
     throw new AppError(
       'GROQ_API_KEY is not set in server/.env. Add your Groq API key to run AI features.',
       500
     );
   }
 
-  // Collect distinct fallback keys in case the task's primary key hits a rate limit
-  const allConfiguredKeys = [
-    primaryKey,
-    process.env.GROQ_API_KEY?.trim(),
-    process.env.GROQ_VIVA_API_KEY?.trim(),
-    process.env.GROQ_DIAGRAM_API_KEY?.trim(),
-    process.env.GROQ_IMPROVEMENTS_API_KEY?.trim(),
-  ].filter(Boolean);
-
-  return {
-    apiKey: primaryKey,
-    fallbackKeys: [...new Set(allConfiguredKeys)],
-    model,
-  };
+  return { apiKey, model };
 }
 
 function extractJsonObject(rawText) {
@@ -111,22 +98,76 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function getRetryDelayMs(response, retryIndex) {
-  const retryAfter = response?.headers?.get?.('retry-after');
-  if (retryAfter) {
-    const seconds = Number(retryAfter);
-    if (Number.isFinite(seconds) && seconds > 0) {
-      return Math.min(seconds * 1000, 6000);
-    }
-    const dateMs = Date.parse(retryAfter);
-    if (Number.isFinite(dateMs)) {
-      const diff = dateMs - Date.now();
-      if (diff > 0) return Math.min(diff, 6000);
-    }
+function parseRetryAfterSeconds(retryAfter) {
+  if (!retryAfter) return null;
+  const seconds = Number(retryAfter);
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return seconds;
   }
-  const base = 1000 * 2 ** retryIndex; // 1s, 2s, 4s
-  const jitter = Math.floor(Math.random() * 350);
-  return Math.min(base + jitter, 6000);
+  const dateMs = Date.parse(retryAfter);
+  if (Number.isFinite(dateMs)) {
+    const diffSec = (dateMs - Date.now()) / 1000;
+    return diffSec > 0 ? diffSec : null;
+  }
+  return null;
+}
+
+function parseGroqErrorMessage(rawBody) {
+  if (!rawBody) return '';
+  try {
+    const parsed = JSON.parse(rawBody);
+    return String(parsed?.error?.message || rawBody).slice(0, 240);
+  } catch {
+    return String(rawBody).slice(0, 240);
+  }
+}
+
+function classifyGroqLimitError({ status, errorMessage, retryAfterSec }) {
+  const lower = String(errorMessage || '').toLowerCase();
+
+  if (
+    status === 413 ||
+    lower.includes('request too large') ||
+    lower.includes('reduce your message') ||
+    lower.includes('context_length_exceeded')
+  ) {
+    return {
+      kind: 'too_large',
+      appError: new AppError(
+        'This request is too large for Groq free-tier limits. Try a smaller repository or fewer files.',
+        413
+      ),
+    };
+  }
+
+  if (
+    lower.includes('tokens per day') ||
+    lower.includes('requests per day') ||
+    lower.includes('tpd') ||
+    lower.includes('rpd') ||
+    lower.includes('daily')
+  ) {
+    return {
+      kind: 'daily_limit',
+      appError: new AppError(
+        'Groq daily free-tier limit (tokens or requests per day) has been reached. Please try again tomorrow.',
+        429
+      ),
+    };
+  }
+
+  const waitNote =
+    retryAfterSec !== null
+      ? ` Please wait about ${Math.ceil(retryAfterSec)} seconds and try again.`
+      : ' Please wait a minute and try again.';
+
+  return {
+    kind: 'per_minute_limit',
+    appError: new AppError(
+      `Groq per-minute limit (8,000 tokens/min) was reached.${waitNote}`,
+      429
+    ),
+  };
 }
 
 export async function callGroqJson({
@@ -135,116 +176,106 @@ export async function callGroqJson({
   temperature = 0.2,
   task = 'analysis',
 }) {
-  const { fallbackKeys, model } = getGroqConfig(task);
-  const modelsToTry =
-    model === 'openai/gpt-oss-20b' ? [model] : [model, 'openai/gpt-oss-20b'];
+  const { apiKey, model: configuredModel } = getGroqConfig(task);
+  let activeModel = configuredModel;
+  let useJsonMode = true;
 
-  for (let keyIdx = 0; keyIdx < fallbackKeys.length; keyIdx += 1) {
-    const activeKey = fallbackKeys[keyIdx];
-    const hasNextKey = keyIdx < fallbackKeys.length - 1;
+  const maxAttempts = 3;
 
-    for (let mIdx = 0; mIdx < modelsToTry.length; mIdx += 1) {
-      const activeModel = modelsToTry[mIdx];
-      const hasNextModel = mIdx < modelsToTry.length - 1;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const response = await sendGroqRequest({
+      apiKey,
+      model: activeModel,
+      systemInstruction,
+      userPrompt,
+      temperature,
+      useJsonMode,
+    });
 
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        let response;
-        for (let rateRetry = 0; rateRetry < 3; rateRetry += 1) {
-          response = await sendGroqRequest({
-            apiKey: activeKey,
-            model: activeModel,
-            systemInstruction,
-            userPrompt,
-            temperature,
-            useJsonMode: attempt === 0,
-          });
+    if (response.ok) {
+      const payload = await response.json();
+      const rawText = payload?.choices?.[0]?.message?.content;
 
-          if (response.status !== 429) {
-            break;
-          }
-
-          if (rateRetry < 2) {
-            await sleep(getRetryDelayMs(response, rateRetry));
-          }
-        }
-
-        if (response.status === 400) {
-          const errText = await response.text().catch(() => '');
-          if (errText.includes('json_validate_failed') || errText.includes('Failed to validate JSON')) {
-            response = await sendGroqRequest({
-              apiKey: activeKey,
-              model: activeModel,
-              systemInstruction,
-              userPrompt,
-              temperature,
-              useJsonMode: false,
-            });
-          } else {
-            throw new AppError(
-              `Groq API failed (400). ${errText ? errText.slice(0, 160) : ''}`.trim(),
-              502
-            );
-          }
-        }
-
-        if (response.status === 404) {
-          const errText = await response.text().catch(() => '');
-          if (errText.includes('model_not_found') && hasNextModel) {
-            break; // Try fallback model
-          }
-        }
-
-        if (response.status === 429 || response.status === 413) {
-          if (hasNextModel) {
-            break; // Try lighter fallback model
-          }
-          if (hasNextKey) {
-            break; // Try next configured key
-          }
-          throw new AppError(
-            'Groq API rate or token limit reached on the free tier. Please wait a minute and try again.',
-            429
-          );
-        }
-
-        if (response.status === 401 || response.status === 403) {
-          if (hasNextKey) {
-            break;
-          }
-          throw new AppError('Groq API key was rejected. Check your Groq keys in server/.env.', 502);
-        }
-
-        if (!response.ok) {
-          const errText = await response.text().catch(() => '');
-          throw new AppError(
-            `Groq API failed (${response.status}). ${errText ? errText.slice(0, 160) : ''}`.trim(),
-            502
-          );
-        }
-
-        const payload = await response.json();
-        const rawText = payload?.choices?.[0]?.message?.content;
-
-        if (typeof rawText !== 'string' || !rawText.trim()) {
-          if (attempt === 1) {
-            throw new AppError('Groq returned an empty response. Please try again.', 502);
-          }
+      if (typeof rawText !== 'string' || !rawText.trim()) {
+        if (attempt < maxAttempts) {
           continue;
         }
+        throw new AppError('Groq returned an empty response. Please try again.', 502);
+      }
 
-        try {
-          return { data: extractJsonObject(rawText), model: activeModel };
-        } catch {
-          if (attempt === 1) {
-            throw new AppError('Groq returned malformed JSON. Please try again.', 502);
-          }
+      try {
+        return { data: extractJsonObject(rawText), model: activeModel };
+      } catch {
+        useJsonMode = false;
+        if (attempt < maxAttempts) {
+          continue;
         }
+        throw new AppError('Groq returned malformed JSON. Please try again.', 502);
       }
     }
+
+    const rawErrBody = await response.text().catch(() => '');
+    const errorMessage = parseGroqErrorMessage(rawErrBody);
+    const retryAfterHeader = response.headers.get('retry-after');
+    const retryAfterSec = parseRetryAfterSeconds(retryAfterHeader);
+
+    // Log status, error message, retry-after header, and model name (never API keys or repo code)
+    console.warn(
+      `[groq] task=${task} attempt=${attempt}/${maxAttempts} status=${response.status} model=${activeModel} retry-after=${retryAfterHeader || 'none'} error="${errorMessage}"`
+    );
+
+    if (response.status === 400) {
+      if (
+        (errorMessage.includes('json_validate_failed') ||
+          errorMessage.includes('Failed to validate JSON')) &&
+        useJsonMode &&
+        attempt < maxAttempts
+      ) {
+        useJsonMode = false;
+        continue;
+      }
+      throw new AppError(`Groq API failed (400). ${errorMessage.slice(0, 160)}`.trim(), 502);
+    }
+
+    if (response.status === 404) {
+      if (errorMessage.includes('model_not_found') && activeModel !== 'openai/gpt-oss-20b' && attempt < maxAttempts) {
+        activeModel = 'openai/gpt-oss-20b';
+        continue;
+      }
+      throw new AppError(`Groq model "${activeModel}" was not found.`, 502);
+    }
+
+    if (response.status === 401 || response.status === 403) {
+      throw new AppError('Groq API key was rejected. Check your Groq key in server/.env.', 502);
+    }
+
+    if (response.status === 413 || response.status === 429) {
+      const { kind, appError } = classifyGroqLimitError({
+        status: response.status,
+        errorMessage,
+        retryAfterSec,
+      });
+
+      // Do not retry if request is too large, daily limit is reached, or retry-after > 10s
+      if (
+        kind === 'too_large' ||
+        kind === 'daily_limit' ||
+        (retryAfterSec !== null && retryAfterSec > 10) ||
+        attempt >= maxAttempts
+      ) {
+        throw appError;
+      }
+
+      const waitMs =
+        retryAfterSec !== null
+          ? Math.ceil(retryAfterSec * 1000)
+          : 1000 * 2 ** (attempt - 1) + Math.floor(Math.random() * 250);
+      await sleep(Math.min(waitMs, 10000));
+      continue;
+    }
+
+    throw new AppError(`Groq API failed (${response.status}). ${errorMessage.slice(0, 160)}`.trim(), 502);
   }
 
-  throw new AppError(
-    'Groq API rate or token limit reached on the free tier. Please wait a minute and try again.',
-    429
-  );
+  throw new AppError('Groq request failed after 3 attempts. Please try again.', 502);
 }
