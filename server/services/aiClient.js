@@ -14,12 +14,12 @@ const TASK_CONFIG = {
   viva: {
     keyEnv: 'GROQ_VIVA_API_KEY',
     modelEnv: 'GROQ_VIVA_MODEL',
-    defaultModel: 'qwen/qwen3.8-27b',
+    defaultModel: 'openai/gpt-oss-20b',
   },
   improvements: {
     keyEnv: 'GROQ_IMPROVEMENTS_API_KEY',
     modelEnv: 'GROQ_IMPROVEMENTS_MODEL',
-    defaultModel: 'qwen/qwen3.8-27b',
+    defaultModel: 'openai/gpt-oss-20b',
   },
   planner: {
     keyEnv: 'GROQ_IMPROVEMENTS_API_KEY',
