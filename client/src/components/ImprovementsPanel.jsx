@@ -8,6 +8,7 @@ export default function ImprovementsPanel({ plan: initialPlan, onExit, onPlanTas
   const [error, setError] = useState('');
   const [disputeIndex, setDisputeIndex] = useState(null);
   const [disputeReason, setDisputeReason] = useState('');
+  const [expandedIndex, setExpandedIndex] = useState(0);
 
   const items = plan?.improvements || [];
   const disputedMap = new Map((plan?.disputed_items || []).map((d) => [d.itemIndex, d]));
@@ -101,103 +102,118 @@ export default function ImprovementsPanel({ plan: initialPlan, onExit, onPlanTas
         <div className="improvement-list">
           {items.map((item, idx) => {
             const dispute = disputedMap.get(idx);
+            const isOpen = expandedIndex === idx;
             return (
-              <div key={idx} className="improvement-item">
-                <div className="item-head">
-                  <strong>
-                    {idx + 1}. {item.problem}
-                  </strong>
-                  <code className="file-tag">{item.file}</code>
-                </div>
-
-                <p className="item-desc">
-                  <strong>Why it matters:</strong> {item.whyItMatters}
-                </p>
-
-                <div className="improvement-block">
-                  <p className="label">Steps to fix (without giving away the whole solution)</p>
-                  <ol className="plain-list">
-                    {(item.steps || []).map((step, sIdx) => (
-                      <li key={sIdx}>{step}</li>
-                    ))}
-                  </ol>
-                </div>
-
-                <div className="improvement-block">
-                  <p className="label">Free resource</p>
-                  <p className="item-desc">
-                    <a href={item.resource.url} target="_blank" rel="noreferrer">
-                      {item.resource.title}
-                    </a>
-                  </p>
-                  <p className="item-desc">
-                    <strong>What to do with it:</strong> {item.resourceAction}
-                  </p>
-                </div>
-
-                <div className="improvement-block">
-                  <p className="label">Check your understanding</p>
-                  <p className="item-desc">{item.followUpQuestion}</p>
-                </div>
-
-                <div className="viva-actions">
-                  {onPlanTasks && (
-                    <button
-                      type="button"
-                      className="button"
-                      disabled={loading}
-                      onClick={() =>
-                        onPlanTasks({
-                          owner: plan.owner,
-                          repo: plan.repo,
-                          improvement: item,
-                        })
-                      }
-                    >
-                      Plan daily tasks
-                    </button>
-                  )}
-                  {dispute ? (
-                    <span className="disputed-note">Marked as wrong: {dispute.reason}</span>
-                  ) : (
-                    <button
-                      type="button"
-                      className="button-secondary"
-                      disabled={loading}
-                      onClick={() => {
-                        setDisputeIndex(disputeIndex === idx ? null : idx);
-                        setDisputeReason('');
-                      }}
-                    >
-                      This is wrong
-                    </button>
-                  )}
-                </div>
-
-                {disputeIndex === idx && (
-                  <div className="viva-followup">
-                    <label className="label" htmlFor={`imp-dispute-${idx}`}>
-                      What is wrong about this suggestion? (optional)
-                    </label>
-                    <input
-                      id={`imp-dispute-${idx}`}
-                      className="input"
-                      type="text"
-                      value={disputeReason}
-                      onChange={(e) => setDisputeReason(e.target.value)}
-                      placeholder="For example: That edge case is already handled in another file."
-                    />
-                    <div className="viva-actions">
-                      <button
-                        type="button"
-                        className="button"
-                        disabled={loading}
-                        onClick={() => handleDisagree(idx)}
-                      >
-                        Save feedback
-                      </button>
-                    </div>
+              <div key={idx} className="improvement-item d-card">
+                <button
+                  type="button"
+                  className="d-disclosure-btn"
+                  aria-expanded={isOpen}
+                  onClick={() => setExpandedIndex(isOpen ? null : idx)}
+                >
+                  <div className="item-head" style={{ margin: 0, flex: 1 }}>
+                    <strong>
+                      {idx + 1}. {item.problem}
+                    </strong>
+                    <code className="file-tag">{item.file}</code>
                   </div>
+                  <span style={{ marginLeft: '0.75rem', fontSize: '0.85rem' }}>
+                    {isOpen ? 'Hide' : 'Details'}
+                  </span>
+                </button>
+
+                {isOpen && (
+                  <>
+                    <p className="item-desc">
+                      <strong>Why it matters:</strong> {item.whyItMatters}
+                    </p>
+
+                    <div className="improvement-block">
+                      <p className="label">Steps to fix (without giving away the whole solution)</p>
+                      <ol className="plain-list">
+                        {(item.steps || []).map((step, sIdx) => (
+                          <li key={sIdx}>{step}</li>
+                        ))}
+                      </ol>
+                    </div>
+
+                    <div className="improvement-block">
+                      <p className="label">Free resource</p>
+                      <p className="item-desc">
+                        <a href={item.resource.url} target="_blank" rel="noreferrer">
+                          {item.resource.title}
+                        </a>
+                      </p>
+                      <p className="item-desc">
+                        <strong>What to do with it:</strong> {item.resourceAction}
+                      </p>
+                    </div>
+
+                    <div className="improvement-block">
+                      <p className="label">Check your understanding</p>
+                      <p className="item-desc">{item.followUpQuestion}</p>
+                    </div>
+
+                    <div className="viva-actions">
+                      {onPlanTasks && (
+                        <button
+                          type="button"
+                          className="d-btn-primary"
+                          disabled={loading}
+                          onClick={() =>
+                            onPlanTasks({
+                              owner: plan.owner,
+                              repo: plan.repo,
+                              improvement: item,
+                            })
+                          }
+                        >
+                          Plan daily tasks
+                        </button>
+                      )}
+                      {dispute ? (
+                        <span className="disputed-note">Marked as wrong: {dispute.reason}</span>
+                      ) : (
+                        <button
+                          type="button"
+                          className="d-btn-secondary"
+                          disabled={loading}
+                          onClick={() => {
+                            setDisputeIndex(disputeIndex === idx ? null : idx);
+                            setDisputeReason('');
+                          }}
+                        >
+                          This is wrong
+                        </button>
+                      )}
+                    </div>
+
+                    {disputeIndex === idx && (
+                      <div className="viva-followup">
+                        <label className="label" htmlFor={`imp-dispute-${idx}`}>
+                          What is wrong about this suggestion? (optional)
+                        </label>
+                        <input
+                          id={`imp-dispute-${idx}`}
+                          className="input"
+                          type="text"
+                          value={disputeReason}
+                          onChange={(e) => setDisputeReason(e.target.value)}
+                          placeholder="For example: That edge case is already handled in another file."
+                        />
+                        <div className="viva-actions">
+                          <button
+                            type="button"
+                            className="d-btn-primary"
+                            disabled={loading}
+                            onClick={() => handleDisagree(idx)}
+                          >
+                            Save feedback
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             );

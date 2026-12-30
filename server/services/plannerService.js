@@ -187,7 +187,7 @@ Target file: ${improvement.file}
 Why it matters: ${improvement.whyItMatters || ''}
 Steps: ${JSON.stringify(improvement.steps || [])}`;
 
-  const { data } = await callGroqJson({ systemInstruction, userPrompt, temperature: 0.2 });
+  const { data } = await callGroqJson({ systemInstruction, userPrompt, temperature: 0.2, task: 'planner' });
 
   if (!data || !Array.isArray(data.tasks) || data.tasks.length < 2) {
     throw new AppError('AI did not return valid tasks. Please try again.', 502);

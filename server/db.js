@@ -38,11 +38,16 @@ export async function connectDB() {
         analysis_json JSONB NOT NULL,
         files_analyzed JSONB NOT NULL,
         skipped_summary JSONB NOT NULL,
+        repo_stats JSONB,
         model TEXT NOT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         UNIQUE (owner, repo, commit_sha)
       )
     `);
+
+    await pool.query(`ALTER TABLE repo_analyses ADD COLUMN IF NOT EXISTS repo_stats JSONB`);
+    await pool.query(`ALTER TABLE repo_analyses ADD COLUMN IF NOT EXISTS files_cache JSONB`);
+    await pool.query(`ALTER TABLE repo_analyses ADD COLUMN IF NOT EXISTS diagrams_json JSONB`);
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS impactos_users (
@@ -185,11 +190,26 @@ export async function getCachedAnalysis(owner, repo, commitSha) {
   if (!pool || !isConnected) return null;
 
   const result = await pool.query(
-    `SELECT repo_url, owner, repo, default_branch, commit_sha, analysis_json, files_analyzed, skipped_summary, model, created_at
+    `SELECT repo_url, owner, repo, default_branch, commit_sha, analysis_json, files_analyzed, skipped_summary, repo_stats, files_cache, diagrams_json, model, created_at
      FROM repo_analyses
      WHERE owner = $1 AND repo = $2 AND commit_sha = $3
      LIMIT 1`,
     [owner.toLowerCase(), repo.toLowerCase(), commitSha]
+  );
+
+  return result.rows[0] || null;
+}
+
+export async function getLatestSavedAnalysis(owner, repo) {
+  if (!pool || !isConnected) return null;
+
+  const result = await pool.query(
+    `SELECT repo_url, owner, repo, default_branch, commit_sha, analysis_json, files_analyzed, skipped_summary, repo_stats, diagrams_json, model, created_at
+     FROM repo_analyses
+     WHERE owner = $1 AND repo = $2
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [owner.toLowerCase(), repo.toLowerCase()]
   );
 
   return result.rows[0] || null;
@@ -204,6 +224,8 @@ export async function saveAnalysis({
   analysis,
   filesAnalyzed,
   skippedSummary,
+  repoStats = null,
+  filesCache = null,
   model,
 }) {
   if (!pool || !isConnected) return false;
@@ -211,10 +233,16 @@ export async function saveAnalysis({
   await pool.query(
     `INSERT INTO repo_analyses (
        repo_url, owner, repo, default_branch, commit_sha,
-       analysis_json, files_analyzed, skipped_summary, model
+       analysis_json, files_analyzed, skipped_summary, repo_stats, files_cache, model
      )
-     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9)
-     ON CONFLICT (owner, repo, commit_sha) DO NOTHING`,
+     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb, $10::jsonb, $11)
+     ON CONFLICT (owner, repo, commit_sha) DO UPDATE
+       SET analysis_json = EXCLUDED.analysis_json,
+           files_analyzed = EXCLUDED.files_analyzed,
+           skipped_summary = EXCLUDED.skipped_summary,
+           repo_stats = EXCLUDED.repo_stats,
+           files_cache = COALESCE(EXCLUDED.files_cache, repo_analyses.files_cache),
+           model = EXCLUDED.model`,
     [
       repoUrl,
       owner.toLowerCase(),
@@ -224,8 +252,23 @@ export async function saveAnalysis({
       JSON.stringify(analysis),
       JSON.stringify(filesAnalyzed),
       JSON.stringify(skippedSummary),
+      JSON.stringify(repoStats),
+      filesCache ? JSON.stringify(filesCache) : null,
       model,
     ]
+  );
+
+  return true;
+}
+
+export async function saveDiagramsForCommit(owner, repo, commitSha, diagramsJson) {
+  if (!pool || !isConnected) return false;
+
+  await pool.query(
+    `UPDATE repo_analyses
+     SET diagrams_json = $4::jsonb
+     WHERE owner = $1 AND repo = $2 AND commit_sha = $3`,
+    [owner.toLowerCase(), repo.toLowerCase(), commitSha, JSON.stringify(diagramsJson)]
   );
 
   return true;
@@ -244,6 +287,45 @@ export async function createVivaSession({ owner, repo, commitSha, questions, use
   );
 
   return result.rows[0];
+}
+
+export async function getPreviousVivaQuestionsForRepo(owner, repo, userId = null) {
+  if (!pool || !isConnected) {
+    return [];
+  }
+
+  const normalizedOwner = String(owner || '').toLowerCase();
+  const normalizedRepo = String(repo || '').toLowerCase();
+
+  const query = userId
+    ? `SELECT questions FROM viva_sessions
+       WHERE user_id = $1 AND owner = $2 AND repo = $3
+       ORDER BY created_at DESC
+       LIMIT 3`
+    : `SELECT questions FROM viva_sessions
+       WHERE owner = $1 AND repo = $2
+       ORDER BY created_at DESC
+       LIMIT 3`;
+
+  const params = userId ? [userId, normalizedOwner, normalizedRepo] : [normalizedOwner, normalizedRepo];
+  const result = await pool.query(query, params);
+
+  const collected = [];
+  for (const row of result.rows) {
+    if (Array.isArray(row.questions)) {
+      for (const q of row.questions) {
+        if (q?.question) {
+          collected.push({
+            topic: q.topic || '',
+            file: q.file || '',
+            question: q.question,
+          });
+        }
+      }
+    }
+  }
+
+  return collected.slice(0, 15);
 }
 
 export async function getVivaSession(sessionId) {

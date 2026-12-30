@@ -187,6 +187,6 @@ ${resourcesListText}
 ${filesXml}
 </repository_files>`;
 
-  const { data } = await callGroqJson({ systemInstruction, userPrompt, temperature: 0.2 });
+  const { data } = await callGroqJson({ systemInstruction, userPrompt, temperature: 0.2, task: 'improvements' });
   return validateImprovements(data?.improvements, validPathsSet);
 }

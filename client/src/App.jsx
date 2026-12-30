@@ -1,9 +1,22 @@
 import { useEffect, useState } from 'react';
-import { apiFetch, apiUrl, setAuthToken } from './api.js';
+import { apiFetch, setAuthToken } from './api.js';
+import './styles/dashboard.css';
 import VivaPanel from './components/VivaPanel.jsx';
 import ImprovementsPanel from './components/ImprovementsPanel.jsx';
 import ProfilePanel from './components/ProfilePanel.jsx';
 import PlannerPanel from './components/PlannerPanel.jsx';
+import HistoryPanel from './components/HistoryPanel.jsx';
+import LandingPage from './components/landing/LandingPage.jsx';
+import DashboardLayout from './components/dashboard/DashboardLayout.jsx';
+import ProjectSidebar from './components/dashboard/ProjectSidebar.jsx';
+import ProjectHeader from './components/dashboard/ProjectHeader.jsx';
+import NewProjectView from './components/dashboard/NewProjectView.jsx';
+import ProjectTabs from './components/dashboard/ProjectTabs.jsx';
+import WebsitePreview from './components/dashboard/WebsitePreview.jsx';
+import RepositoryOverview from './components/dashboard/RepositoryOverview.jsx';
+import ProjectActions from './components/dashboard/ProjectActions.jsx';
+import AnalysisPanel from './components/dashboard/AnalysisPanel.jsx';
+import DiagramsPanel from './components/DiagramsPanel.jsx';
 
 function parseGitHubRepoUrl(raw) {
   const trimmed = raw.trim();
@@ -40,8 +53,8 @@ function formatSkippedList(skipped) {
     ['envFiles', '.env files'],
     ['lockFiles', 'Lock files'],
     ['imagesOrBinary', 'Images and binary files'],
-    ['tooLarge', 'Files over 8 KB'],
-    ['overFileLimit', 'Extra files beyond the 10-file / 20 KB limit'],
+    ['tooLarge', 'Files over 5 KB'],
+    ['overFileLimit', 'Extra files beyond the 7-file / 12 KB limit'],
   ];
 
   return labels
@@ -55,13 +68,19 @@ function formatSkippedList(skipped) {
 
 export default function App() {
   const [repoUrl, setRepoUrl] = useState('');
-  const [view, setView] = useState('analyze');
-  const [pendingImprovement, setPendingImprovement] = useState(null);
+  const [view, setView] = useState('analyze'); // analyze | thought | planner | profile
+  const [projectTab, setProjectTab] = useState('overview'); // overview | analysis | viva | improvements
+  const [showLanding, setShowLanding] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
   const [auth, setAuth] = useState({ status: 'loading', user: null, error: '' });
   const [myRepos, setMyRepos] = useState({ status: 'idle', repos: [], error: '' });
+  const [projectHistory, setProjectHistory] = useState({ status: 'idle', projects: [], vivas: [] });
+
   const [analyzeState, setAnalyzeState] = useState({ status: 'empty', data: null, error: '' });
   const [vivaState, setVivaState] = useState({ status: 'idle', session: null, error: '' });
   const [impState, setImpState] = useState({ status: 'idle', plan: null, error: '' });
+  const [pendingImprovement, setPendingImprovement] = useState(null);
   const [health, setHealth] = useState({ status: 'loading', data: null, error: null });
 
   async function checkHealth() {
@@ -82,28 +101,19 @@ export default function App() {
     }
   }
 
-  async function checkAuth() {
-    if (window.location.hash.startsWith('#token=')) {
-      const token = decodeURIComponent(window.location.hash.slice(7));
-      setAuthToken(token);
-      window.history.replaceState({}, '', window.location.pathname + window.location.search);
-    }
-
-    const params = new URLSearchParams(window.location.search);
-    const authError = params.get('authError') || '';
-    if (authError) {
-      window.history.replaceState({}, '', window.location.pathname);
-    }
-
+  async function loadSidebarHistory() {
+    setProjectHistory((prev) => ({ ...prev, status: 'loading' }));
     try {
-      const res = await apiFetch('/api/auth/me');
+      const res = await apiFetch('/api/profile');
+      if (!res.ok) throw new Error('Failed to load projects');
       const data = await res.json();
-      setAuth({ status: 'ready', user: data.user || null, error: authError });
-      if (data.user) {
-        loadMyRepos();
-      }
+      setProjectHistory({
+        status: 'ready',
+        projects: data.projects || [],
+        vivas: data.vivaHistory || [],
+      });
     } catch {
-      setAuth({ status: 'ready', user: null, error: authError });
+      setProjectHistory({ status: 'error', projects: [], vivas: [] });
     }
   }
 
@@ -125,11 +135,42 @@ export default function App() {
     }
   }
 
+  async function checkAuth() {
+    if (window.location.hash.startsWith('#token=')) {
+      const token = decodeURIComponent(window.location.hash.slice(7));
+      setAuthToken(token);
+      window.history.replaceState({}, '', window.location.pathname + window.location.search);
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    const authError = params.get('authError') || '';
+    if (authError) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+
+    try {
+      const res = await apiFetch('/api/auth/me');
+      const data = await res.json();
+      const user = data.user || null;
+      setAuth({ status: 'ready', user, error: authError });
+      if (user) {
+        loadMyRepos();
+        loadSidebarHistory();
+      }
+    } catch {
+      setAuth({ status: 'ready', user: null, error: authError });
+    }
+  }
+
   async function handleLogout() {
     await apiFetch('/api/auth/logout', { method: 'POST' });
     setAuthToken('');
     setAuth({ status: 'ready', user: null, error: '' });
     setMyRepos({ status: 'idle', repos: [], error: '' });
+    setProjectHistory({ status: 'idle', projects: [], vivas: [] });
+    setAnalyzeState({ status: 'empty', data: null, error: '' });
+    setVivaState({ status: 'idle', session: null, error: '' });
+    setImpState({ status: 'idle', plan: null, error: '' });
     setView('analyze');
   }
 
@@ -138,33 +179,60 @@ export default function App() {
     checkAuth();
   }, []);
 
-  async function handleSubmit(event) {
-    event.preventDefault();
-    const check = parseGitHubRepoUrl(repoUrl);
+  async function openSavedProject(project) {
+    setRepoUrl(project.repo_url);
+    setView('analyze');
+    setProjectTab('overview');
+    setAnalyzeState({ status: 'loading', data: null, error: '' });
+    setVivaState({ status: 'idle', session: null, error: '' });
+    setImpState({ status: 'idle', plan: null, error: '' });
+    setSidebarOpen(false);
 
+    try {
+      const qs = project.commit_sha ? `?commitSha=${encodeURIComponent(project.commit_sha)}` : '';
+      const res = await apiFetch(
+        `/api/projects/${encodeURIComponent(project.owner)}/${encodeURIComponent(project.repo)}/saved${qs}`
+      );
+      if (res.ok) {
+        const payload = await res.json();
+        setAnalyzeState({ status: 'ready', data: payload, error: '' });
+        return;
+      }
+    } catch {
+      // Fall back to /api/analyze if saved fetch fails.
+    }
+
+    await runAnalysis(project.repo_url);
+  }
+
+  async function runAnalysis(targetUrl) {
+    const check = parseGitHubRepoUrl(targetUrl);
     if (!check.valid) {
       setAnalyzeState({ status: 'error', data: null, error: check.error });
       return;
     }
 
+    setView('analyze');
+    setProjectTab('overview');
     setAnalyzeState({ status: 'loading', data: null, error: '' });
     setVivaState({ status: 'idle', session: null, error: '' });
     setImpState({ status: 'idle', plan: null, error: '' });
+    setSidebarOpen(false);
 
     try {
       const response = await apiFetch('/api/analyze', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: repoUrl.trim() }),
+        body: JSON.stringify({ url: targetUrl.trim() }),
       });
 
       const payload = await response.json().catch(() => null);
-
       if (!response.ok) {
         throw new Error(payload?.error || `Analysis failed with status ${response.status}.`);
       }
 
       setAnalyzeState({ status: 'ready', data: payload, error: '' });
+      loadSidebarHistory();
     } catch (err) {
       setAnalyzeState({
         status: 'error',
@@ -174,7 +242,12 @@ export default function App() {
     }
   }
 
-  async function startViva() {
+  function handleSubmit(event) {
+    event.preventDefault();
+    runAnalysis(repoUrl);
+  }
+
+  async function startViva(targetView = 'tab') {
     if (!analyzeState.data) return;
     setVivaState({ status: 'loading', session: null, error: '' });
     try {
@@ -192,6 +265,13 @@ export default function App() {
         throw new Error(payload?.error || 'Could not start viva.');
       }
       setVivaState({ status: 'active', session: payload.session, error: '' });
+      if (targetView === 'thought') {
+        setView('thought');
+      } else {
+        setView('analyze');
+        setProjectTab('viva');
+      }
+      loadSidebarHistory();
     } catch (err) {
       setVivaState({
         status: 'error',
@@ -219,8 +299,9 @@ export default function App() {
       if (!response.ok) {
         throw new Error(payload?.error || 'Could not generate improvements.');
       }
-      setVivaState({ status: 'idle', session: null, error: '' });
       setImpState({ status: 'active', plan: payload.plan, error: '' });
+      setView('analyze');
+      setProjectTab('improvements');
     } catch (err) {
       setImpState({
         status: 'error',
@@ -230,356 +311,332 @@ export default function App() {
     }
   }
 
+  function startNewAnalysis() {
+    setShowLanding(false);
+    setRepoUrl('');
+    setAnalyzeState({ status: 'empty', data: null, error: '' });
+    setVivaState({ status: 'idle', session: null, error: '' });
+    setImpState({ status: 'idle', plan: null, error: '' });
+    setView('analyze');
+    setProjectTab('overview');
+    setSidebarOpen(false);
+  }
+
+  if (auth.status === 'loading') {
+    return (
+      <div className="landing-page">
+        <div className="landing-inner">
+          <img src="/logo.png" alt="Impactos logo" className="landing-logo" />
+          <p className="state-message state-loading">Checking session...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!auth.user || showLanding) {
+    return (
+      <LandingPage
+        user={auth.user}
+        authError={auth.error}
+        onEnterDashboard={() => setShowLanding(false)}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
   const result = analyzeState.data;
   const skippedItems = formatSkippedList(result?.skipped);
 
   return (
-    <div className="page">
-      <main>
-        <nav className="topbar">
-          <span className="wordmark">Impactos</span>
-          <div className="topbar-actions">
-            {auth.user ? (
-              <>
-                <button
-                  type="button"
-                  className={`nav-link ${view === 'analyze' ? 'nav-active' : ''}`}
-                  onClick={() => setView('analyze')}
-                >
-                  Analyze
-                </button>
-                <button
-                  type="button"
-                  className={`nav-link ${view === 'profile' ? 'nav-active' : ''}`}
-                  onClick={() => setView('profile')}
-                >
-                  Profile
-                </button>
-                <button
-                  type="button"
-                  className={`nav-link ${view === 'planner' ? 'nav-active' : ''}`}
-                  onClick={() => setView('planner')}
-                >
-                  Planner
-                </button>
-                <span className="user-pill">@{auth.user.username}</span>
-                <button type="button" className="status-link" onClick={handleLogout}>
-                  Logout
-                </button>
-              </>
-            ) : (
-              <a className="button-secondary link-button" href={apiUrl('/api/auth/github')}>
-                Sign in with GitHub
-              </a>
-            )}
-          </div>
-        </nav>
+    <DashboardLayout
+      sidebarOpen={sidebarOpen}
+      onCloseSidebar={() => setSidebarOpen(false)}
+      onOpenSidebar={() => setSidebarOpen(true)}
+      health={health}
+      onRecheckHealth={checkHealth}
+      sidebar={
+        <ProjectSidebar
+          user={auth.user}
+          projects={projectHistory.projects}
+          projectStatus={projectHistory.status}
+          activeOwner={result?.owner}
+          activeRepo={result?.repo}
+          view={view}
+          sidebarOpen={sidebarOpen}
+          onCloseSidebar={() => setSidebarOpen(false)}
+          onBrandClick={() => {
+            setSidebarOpen(false);
+            setShowLanding(true);
+          }}
+          onNewProject={startNewAnalysis}
+          onSelectProject={openSavedProject}
+          onNavigate={setView}
+          onLogout={handleLogout}
+        />
+      }
+    >
+      {view === 'history' && (
+        <HistoryPanel
+          projects={projectHistory.projects}
+          vivaHistory={projectHistory.vivas}
+          onOpenProject={(owner, repo) => {
+            const match = projectHistory.projects.find(
+              (p) => p.owner === owner && p.repo === repo
+            );
+            if (match) {
+              openSavedProject(match);
+            }
+          }}
+        />
+      )}
 
-        {auth.error && (
-          <p className="state-message state-error" role="alert">
-            {auth.error}
-          </p>
-        )}
+      {view === 'planner' && (
+        <PlannerPanel
+          user={auth.user}
+          pendingImprovement={pendingImprovement}
+          onClearPendingImprovement={() => setPendingImprovement(null)}
+          onNavigateToPlan={() => {
+            setView('analyze');
+            if (result) {
+              setProjectTab('improvements');
+            }
+          }}
+        />
+      )}
 
-        {view === 'planner' && auth.user ? (
-          <PlannerPanel
-            user={auth.user}
-            pendingImprovement={pendingImprovement}
-            onClearPendingImprovement={() => setPendingImprovement(null)}
-          />
-        ) : view === 'profile' && auth.user ? (
-          <ProfilePanel
-            user={auth.user}
-            onSelectRepoUrl={(url) => {
+      {(view === 'profile' || view === 'settings') && (
+        <ProfilePanel
+          user={auth.user}
+          onLogout={handleLogout}
+          onSelectRepoUrl={(url) => {
+            const match = projectHistory.projects.find((p) => p.repo_url === url);
+            if (match) {
+              openSavedProject(match);
+            } else {
               setRepoUrl(url);
-              setView('analyze');
-            }}
-          />
-        ) : (
-          <>
-        <header className="header">
-          <h1 className="title">Understand, explain, and improve your project.</h1>
-          <p className="subtitle">
-            Paste a public GitHub repository link to analyze its architecture, concepts, and weak points.
-          </p>
-        </header>
+              runAnalysis(url);
+            }
+          }}
+        />
+      )}
 
-        {auth.user && (
-          <div className="repo-picker">
-            <label className="label" htmlFor="my-repos-select">
-              Pick from your public GitHub repositories
-            </label>
-            {myRepos.status === 'loading' && (
-              <p className="state-message state-loading">Loading your public repositories...</p>
-            )}
-            {myRepos.status === 'error' && (
-              <p className="state-message state-error">{myRepos.error}</p>
-            )}
-            {myRepos.status === 'ready' && myRepos.repos.length === 0 && (
-              <p className="state-message state-empty">No public repositories found on your account.</p>
-            )}
-            {myRepos.status === 'ready' && myRepos.repos.length > 0 && (
-              <select
-                id="my-repos-select"
-                className="input"
-                defaultValue=""
-                onChange={(e) => {
-                  if (e.target.value) setRepoUrl(e.target.value);
-                }}
-              >
-                <option value="">Choose a repository...</option>
-                {myRepos.repos.map((r) => (
-                  <option key={r.id} value={r.url}>
-                    {r.fullName} {r.language ? `(${r.language})` : ''}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-        )}
+      {view === 'thought' && (
+        <>
+          {vivaState.status === 'active' && vivaState.session ? (
+            <VivaPanel
+              session={vivaState.session}
+              onExit={() => setVivaState({ status: 'idle', session: null, error: '' })}
+              onOpenImprovements={(vivaId) => openImprovements(vivaId)}
+            />
+          ) : (
+            <section className="thought-hub">
+              <header className="header">
+                <h1 className="d-proj-title">Thought &amp; Viva</h1>
+                <p className="subtitle">
+                  Test your understanding of your own code with 5 targeted questions (typing or en-IN voice mode).
+                </p>
+              </header>
 
-        <form className="form" onSubmit={handleSubmit} noValidate>
-          <label className="label" htmlFor="github-url">
-            Public GitHub repository URL
-          </label>
-          <div className="input-row">
-            <input
-              id="github-url"
-              className="input"
-              type="url"
-              value={repoUrl}
-              onChange={(e) => {
-                setRepoUrl(e.target.value);
+              {result ? (
+                <div className="viva-cta-row">
+                  <p className="item-desc">
+                    Active project: <strong>{result.owner}/{result.repo}</strong>
+                  </p>
+                  <div className="viva-actions">
+                    <button
+                      type="button"
+                      className="d-btn-primary"
+                      disabled={vivaState.status === 'loading'}
+                      onClick={() => startViva('thought')}
+                    >
+                      {vivaState.status === 'loading'
+                        ? 'Preparing 5 viva questions...'
+                        : 'Five question viva'}
+                    </button>
+                  </div>
+                  {vivaState.status === 'error' && (
+                    <p className="state-message state-error" role="alert">
+                      {vivaState.error}
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p className="state-message state-empty">
+                  Select a project from the sidebar or analyze a GitHub repository first to start a viva.
+                </p>
+              )}
+
+              {projectHistory.vivas.length > 0 && (
+                <div className="d-card" style={{ marginTop: '1.5rem' }}>
+                  <h2 className="d-card-title">Recent viva sessions</h2>
+                  <ul className="list">
+                    {projectHistory.vivas.map((v) => (
+                      <li key={v.id} className="list-item">
+                        <div className="item-head">
+                          <strong>
+                            {v.owner}/{v.repo}
+                          </strong>
+                          <span className="item-desc">
+                            {v.status === 'completed' ? 'Completed' : 'In progress'} ·{' '}
+                            {new Date(v.created_at).toLocaleDateString()}
+                          </span>
+                        </div>
+                        {v.final_report && (
+                          <p className="item-desc">
+                            Strong: {v.final_report.strongTopics?.length || 0} · Weak:{' '}
+                            {v.final_report.weakTopics?.length || 0}
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </section>
+          )}
+        </>
+      )}
+
+      {view === 'analyze' && (
+        <>
+          {analyzeState.status !== 'ready' ? (
+            <NewProjectView
+              repoUrl={repoUrl}
+              onChangeUrl={(val) => {
+                setRepoUrl(val);
                 if (analyzeState.status === 'error') {
                   setAnalyzeState({ status: 'empty', data: null, error: '' });
                 }
               }}
-              placeholder="https://github.com/username/repository"
-              autoComplete="off"
+              onSubmit={handleSubmit}
+              onRetry={() => runAnalysis(repoUrl)}
+              loading={analyzeState.status === 'loading'}
+              error={analyzeState.error}
+              myRepos={myRepos}
+              onReloadRepos={loadMyRepos}
             />
-            <button
-              className="button"
-              type="submit"
-              disabled={analyzeState.status === 'loading'}
-            >
-              {analyzeState.status === 'loading' ? 'Analyzing...' : 'Analyze'}
-            </button>
-          </div>
+          ) : (
+            result && (
+              <>
+                <ProjectHeader result={result} />
+                <ProjectTabs activeTab={projectTab} onChangeTab={setProjectTab} />
 
-          <p className="disclosure">
-            Privacy notice: Impactos uses the Groq API free tier. Code sent for analysis may be logged or used by the provider according to its free-tier terms. Only submit public repositories.
-          </p>
+              <div className="d-tab-panel" key={projectTab}>
+                {projectTab === 'overview' && (
+                  <>
+                    <div className="d-overview-grid">
+                      <WebsitePreview
+                        homepage={result.repoStats?.homepage}
+                        owner={result.owner}
+                        repo={result.repo}
+                      />
+                      <RepositoryOverview result={result} />
+                    </div>
 
-          {analyzeState.status === 'empty' && (
-            <p className="state-message state-empty">
-              Enter a public GitHub repository URL to begin.
-            </p>
-          )}
-          {analyzeState.status === 'loading' && (
-            <p className="state-message state-loading">
-              Fetching repository files and running analysis. This may take 10–20 seconds...
-            </p>
-          )}
-          {analyzeState.status === 'error' && (
-            <p className="state-message state-error" role="alert">
-              {analyzeState.error}
-            </p>
-          )}
-        </form>
+                    <ProjectActions
+                      vivaLoading={vivaState.status === 'loading'}
+                      impLoading={impState.status === 'loading'}
+                      onStartViva={() => startViva('tab')}
+                      onGetImprovements={() => openImprovements(null)}
+                      vivaError={vivaState.error}
+                      impError={impState.error}
+                    />
+                  </>
+                )}
 
-        {analyzeState.status === 'ready' && result && impState.status === 'active' && impState.plan && (
-          <ImprovementsPanel
-            plan={impState.plan}
-            onExit={() => setImpState({ status: 'idle', plan: null, error: '' })}
-            onPlanTasks={
-              auth.user
-                ? (payload) => {
-                    setPendingImprovement(payload);
-                    setView('planner');
-                  }
-                : null
-            }
-          />
-        )}
+                {projectTab === 'analysis' && (
+                  <AnalysisPanel result={result} skippedItems={skippedItems} />
+                )}
 
-        {analyzeState.status === 'ready' && result && impState.status !== 'active' && vivaState.status === 'active' && vivaState.session && (
-          <VivaPanel
-            session={vivaState.session}
-            onExit={() => setVivaState({ status: 'idle', session: null, error: '' })}
-            onOpenImprovements={(vivaId) => openImprovements(vivaId)}
-          />
-        )}
+                {projectTab === 'diagrams' && (
+                  <DiagramsPanel
+                    owner={result.owner}
+                    repo={result.repo}
+                    commitSha={result.commitSha}
+                    architecture={result.analysis.architecture || []}
+                  />
+                )}
 
-        {analyzeState.status === 'ready' && result && impState.status !== 'active' && vivaState.status !== 'active' && (
-          <article className="analysis">
-            <div className="analysis-meta">
-              <span>
-                <strong>
-                  {result.owner}/{result.repo}
-                </strong>{' '}
-                · branch <code>{result.defaultBranch}</code> · commit{' '}
-                <code>{result.commitSha.slice(0, 7)}</code>
-              </span>
-              <span>
-                {result.cached ? 'Loaded from saved commit cache' : `Analyzed with ${result.model}`}
-              </span>
-            </div>
+                {projectTab === 'viva' && (
+                  <>
+                    {vivaState.status === 'active' && vivaState.session ? (
+                      <VivaPanel
+                        session={vivaState.session}
+                        onExit={() => setVivaState({ status: 'idle', session: null, error: '' })}
+                        onOpenImprovements={(vivaId) => openImprovements(vivaId)}
+                      />
+                    ) : (
+                      <section className="d-card">
+                        <h2 className="d-card-title">Technical Viva</h2>
+                        <p className="item-desc" style={{ marginBottom: '1rem' }}>
+                          Practise 5 code-specific questions for {result.owner}/{result.repo} using typing or en-IN voice mode.
+                        </p>
+                        <div>
+                          <button
+                            type="button"
+                            className="d-btn-primary"
+                            disabled={vivaState.status === 'loading'}
+                            onClick={() => startViva('tab')}
+                          >
+                            {vivaState.status === 'loading'
+                              ? 'Preparing 5 viva questions...'
+                              : 'Five question viva'}
+                          </button>
+                        </div>
+                        {vivaState.status === 'error' && (
+                          <p className="state-message state-error" role="alert">
+                            {vivaState.error}
+                          </p>
+                        )}
+                      </section>
+                    )}
+                  </>
+                )}
 
-            <div className="viva-cta-row">
-              <div className="viva-actions">
-                <button
-                  type="button"
-                  className="button"
-                  disabled={vivaState.status === 'loading' || impState.status === 'loading'}
-                  onClick={startViva}
-                >
-                  {vivaState.status === 'loading'
-                    ? 'Preparing 5 viva questions...'
-                    : 'Start 5-question viva'}
-                </button>
-                <button
-                  type="button"
-                  className="button-secondary"
-                  disabled={vivaState.status === 'loading' || impState.status === 'loading'}
-                  onClick={() => openImprovements(null)}
-                >
-                  {impState.status === 'loading'
-                    ? 'Finding improvements...'
-                    : 'Get improvements (max 3)'}
-                </button>
+                {projectTab === 'improvements' && (
+                  <>
+                    {impState.status === 'active' && impState.plan ? (
+                      <ImprovementsPanel
+                        plan={impState.plan}
+                        onExit={() => setProjectTab('overview')}
+                        onPlanTasks={(payload) => {
+                          setPendingImprovement(payload);
+                          setView('planner');
+                        }}
+                      />
+                    ) : (
+                      <section className="d-card">
+                        <h2 className="d-card-title">Project Improvements</h2>
+                        <p className="item-desc" style={{ marginBottom: '1rem' }}>
+                          Get up to 3 focused, step-by-step improvements with curated free resources for {result.owner}/{result.repo}.
+                        </p>
+                        <div>
+                          <button
+                            type="button"
+                            className="d-btn-primary"
+                            disabled={impState.status === 'loading'}
+                            onClick={() => openImprovements(null)}
+                          >
+                            {impState.status === 'loading'
+                              ? 'Finding improvements...'
+                              : 'Get improvements (max 3)'}
+                          </button>
+                        </div>
+                        {impState.status === 'error' && (
+                          <p className="state-message state-error" role="alert">
+                            {impState.error}
+                          </p>
+                        )}
+                      </section>
+                    )}
+                  </>
+                )}
               </div>
-              {vivaState.status === 'error' && (
-                <p className="state-message state-error" role="alert">
-                  {vivaState.error}
-                </p>
-              )}
-              {impState.status === 'error' && (
-                <p className="state-message state-error" role="alert">
-                  {impState.error}
-                </p>
-              )}
-            </div>
-
-            <section className="section">
-              <h2 className="section-title">Summary</h2>
-              <p className="section-body">{result.analysis.summary}</p>
-            </section>
-
-            <section className="section">
-              <h2 className="section-title">Tech stack</h2>
-              <ul className="list">
-                {result.analysis.techStack.map((item, idx) => (
-                  <li key={idx} className="list-item">
-                    <div className="item-head">
-                      <strong>{item.name}</strong>
-                      <code className="file-tag">{item.file}</code>
-                    </div>
-                    <p className="item-desc">{item.reason}</p>
-                  </li>
-                ))}
-              </ul>
-            </section>
-
-            <section className="section">
-              <h2 className="section-title">How the parts connect</h2>
-              <ul className="list">
-                {result.analysis.architecture.map((item, idx) => (
-                  <li key={idx} className="list-item">
-                    <div className="item-head">
-                      <strong>
-                        {item.part} → {item.connectsTo}
-                      </strong>
-                      <code className="file-tag">{item.file}</code>
-                    </div>
-                    <p className="item-desc">{item.explanation}</p>
-                  </li>
-                ))}
-              </ul>
-            </section>
-
-            <section className="section">
-              <h2 className="section-title">Key technical concepts</h2>
-              <ul className="list">
-                {result.analysis.keyConcepts.map((item, idx) => (
-                  <li key={idx} className="list-item">
-                    <div className="item-head">
-                      <strong>{item.concept}</strong>
-                      <code className="file-tag">{item.file}</code>
-                    </div>
-                    <p className="item-desc">{item.explanation}</p>
-                  </li>
-                ))}
-              </ul>
-            </section>
-
-            <section className="section">
-              <h2 className="section-title">Weak points</h2>
-              <ul className="list">
-                {result.analysis.weakPoints.map((item, idx) => (
-                  <li key={idx} className="list-item">
-                    <div className="item-head">
-                      <strong>{item.issue}</strong>
-                      <code className="file-tag">{item.file}</code>
-                    </div>
-                    <p className="item-desc">{item.suggestion}</p>
-                  </li>
-                ))}
-              </ul>
-            </section>
-
-            <section className="section section-muted">
-              <h2 className="section-title">Files inspected & skipped</h2>
-              <p className="item-desc">
-                Analyzed {result.filesAnalyzed?.length || 0} files:{' '}
-                {(result.filesAnalyzed || []).map((f) => f.path).join(', ')}
-              </p>
-              {skippedItems.length > 0 ? (
-                <ul className="skipped-list">
-                  {skippedItems.map((s) => (
-                    <li key={s.key}>
-                      {s.label}: {s.count}
-                      {s.examples.length > 0 ? ` (e.g. ${s.examples.join(', ')})` : ''}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="item-desc">No files were skipped.</p>
-              )}
-              {result.skipped?.truncatedTree && (
-                <p className="item-desc">
-                  Note: GitHub truncated the full file tree because this repository is very large.
-                </p>
-              )}
-            </section>
-          </article>
-        )}
-          </>
-        )}
-      </main>
-
-      <footer className="footer">
-        <div>
-          {health.status === 'loading' && <span>Checking server connection...</span>}
-          {health.status === 'error' && (
-            <span className="status-error">Server offline ({health.error})</span>
+            </>
+            )
           )}
-          {health.status === 'ready' && (
-            <span>
-              Server: <span className="status-ok">online</span>
-              {' · '}
-              Database:{' '}
-              <span className={health.data.database === 'connected' ? 'status-ok' : 'status-error'}>
-                {health.data.database}
-              </span>
-              {health.data.databaseError ? ` (${health.data.databaseError})` : ''}
-              {!health.data.aiConfigured ? ' · AI key missing' : ''}
-            </span>
-          )}
-        </div>
-        <button type="button" className="status-link" onClick={checkHealth}>
-          Recheck
-        </button>
-      </footer>
-    </div>
+        </>
+      )}
+    </DashboardLayout>
   );
 }

@@ -6,8 +6,11 @@ import {
   connectDB,
   getDatabaseStatus,
   getCachedAnalysis,
+  getLatestSavedAnalysis,
   saveAnalysis,
+  saveDiagramsForCommit,
   createVivaSession,
+  getPreviousVivaQuestionsForRepo,
   getVivaSession,
   updateVivaAnswers,
   completeVivaSession,
@@ -57,6 +60,7 @@ import {
   buildFinalReport,
 } from './services/vivaService.js';
 import { generateImprovements } from './services/improvementService.js';
+import { generateDiagrams } from './services/diagramService.js';
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -232,12 +236,22 @@ app.get('/api/github/my-repos', requireAuth, async (req, res) => {
       headers.Authorization = `Bearer ${req.user.access_token}`;
     }
 
-    const ghRes = await fetch(
+    let ghRes = await fetch(
       `https://api.github.com/users/${encodeURIComponent(
         req.user.username
       )}/repos?type=owner&sort=updated&per_page=25`,
       { headers }
     );
+
+    if (ghRes.status === 401 && headers.Authorization) {
+      delete headers.Authorization;
+      ghRes = await fetch(
+        `https://api.github.com/users/${encodeURIComponent(
+          req.user.username
+        )}/repos?type=owner&sort=updated&per_page=25`,
+        { headers }
+      );
+    }
 
     if (!ghRes.ok) {
       throw new AppError(`Could not load your public GitHub repositories (${ghRes.status}).`, 502);
@@ -259,7 +273,7 @@ app.get('/api/github/my-repos', requireAuth, async (req, res) => {
     return res.json({ repos: publicRepos });
   } catch (error) {
     if (error instanceof AppError) {
-      if (error.statusCode >= 500) {
+      if (error.statusCode >= 400) {
         console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
@@ -294,7 +308,7 @@ app.delete('/api/profile/projects/:id', requireAuth, async (req, res) => {
     return res.json({ ok: true, deleted });
   } catch (error) {
     if (error instanceof AppError) {
-      if (error.statusCode >= 500) {
+      if (error.statusCode >= 400) {
         console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
@@ -304,15 +318,48 @@ app.delete('/api/profile/projects/:id', requireAuth, async (req, res) => {
   }
 });
 
+app.get('/api/projects/:owner/:repo/saved', async (req, res) => {
+  try {
+    const { owner, repo } = req.params;
+    const { commitSha } = req.query;
+
+    const saved = commitSha
+      ? await getCachedAnalysis(owner, repo, String(commitSha))
+      : await getLatestSavedAnalysis(owner, repo);
+
+    if (!saved) {
+      return res.status(404).json({ error: 'No saved analysis found for this repository yet.' });
+    }
+
+    return res.json({
+      cached: true,
+      repoUrl: saved.repo_url,
+      owner: saved.owner,
+      repo: saved.repo,
+      defaultBranch: saved.default_branch,
+      commitSha: saved.commit_sha,
+      model: saved.model,
+      filesAnalyzed: saved.files_analyzed,
+      skipped: saved.skipped_summary,
+      repoStats: saved.repo_stats,
+      analysis: saved.analysis_json,
+      createdAt: saved.created_at,
+    });
+  } catch (error) {
+    console.error('[projects/saved] Error:', error);
+    return res.status(500).json({ error: 'Could not load saved project analysis.' });
+  }
+});
+
 app.post('/api/analyze', async (req, res) => {
   try {
     const { url } = req.body || {};
     const { owner, repo, canonicalUrl } = parseGitHubUrl(url);
 
-    const repoInfo = await fetchRepoMetadataAndTree(owner, repo);
+    const repoInfo = await fetchRepoMetadataAndTree(owner, repo, req.user?.access_token);
 
     const cached = await getCachedAnalysis(owner, repo, repoInfo.commitSha);
-    if (cached) {
+    if (cached && cached.analysis_json?.laymanThesis && cached.repo_stats) {
       if (req.user) {
         await upsertUserProject({
           userId: req.user.id,
@@ -333,6 +380,7 @@ app.post('/api/analyze', async (req, res) => {
         model: cached.model,
         filesAnalyzed: cached.files_analyzed,
         skipped: cached.skipped_summary,
+        repoStats: cached.repo_stats,
         analysis: cached.analysis_json,
         createdAt: cached.created_at,
       });
@@ -368,6 +416,8 @@ app.post('/api/analyze', async (req, res) => {
       analysis,
       filesAnalyzed,
       skippedSummary,
+      repoStats: repoInfo.repoStats,
+      filesCache: files,
       model,
     });
 
@@ -392,18 +442,92 @@ app.post('/api/analyze', async (req, res) => {
       model,
       filesAnalyzed,
       skipped: skippedSummary,
+      repoStats: repoInfo.repoStats,
       analysis,
       createdAt: new Date().toISOString(),
     });
   } catch (error) {
     if (error instanceof AppError) {
-      if (error.statusCode >= 500) {
+      if (error.statusCode >= 400) {
         console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
     }
     console.error('[analyze] Unexpected error:', error);
     return res.status(500).json({ error: 'Unexpected server error while analyzing repository.' });
+  }
+});
+
+app.post('/api/diagrams/generate', async (req, res) => {
+  try {
+    const { owner, repo, commitSha, regenerate = false } = req.body || {};
+    if (!owner || !repo || !commitSha) {
+      throw new AppError('owner, repo, and commitSha are required to generate diagrams.', 400);
+    }
+
+    const saved = await getCachedAnalysis(owner, repo, commitSha);
+    if (!saved) {
+      throw new AppError(
+        'No saved analysis found for this commit. Please analyze the repository first.',
+        404
+      );
+    }
+
+    const skipped = saved.skipped_summary || {};
+    const isLargeRepo = Boolean(
+      skipped.truncatedTree || (skipped.overFileLimit && skipped.overFileLimit.count > 0)
+    );
+
+    if (saved.diagrams_json && !regenerate) {
+      return res.json({
+        cached: true,
+        owner: saved.owner,
+        repo: saved.repo,
+        commitSha: saved.commit_sha,
+        isLargeRepo,
+        ...saved.diagrams_json,
+      });
+    }
+
+    let files = Array.isArray(saved.files_cache) ? saved.files_cache : null;
+    if (!files || files.length === 0) {
+      const paths = (saved.files_analyzed || []).map((f) => ({ path: f.path, size: f.size }));
+      files = await fetchSelectedFileContents(saved.owner, saved.repo, saved.commit_sha, paths);
+    }
+
+    const allPaths = [
+      ...new Set([
+        ...(saved.files_analyzed || []).map((f) => f.path),
+        ...(files || []).map((f) => f.path),
+      ]),
+    ];
+
+    const diagrams = await generateDiagrams({
+      owner: saved.owner,
+      repo: saved.repo,
+      files,
+      allPaths,
+    });
+
+    await saveDiagramsForCommit(saved.owner, saved.repo, saved.commit_sha, diagrams);
+
+    return res.json({
+      cached: false,
+      owner: saved.owner,
+      repo: saved.repo,
+      commitSha: saved.commit_sha,
+      isLargeRepo,
+      ...diagrams,
+    });
+  } catch (error) {
+    if (error instanceof AppError) {
+      if (error.statusCode >= 400) {
+        console.warn(`[diagrams] ${error.statusCode}: ${error.message}`);
+      }
+      return res.status(error.statusCode).json({ error: error.message });
+    }
+    console.error('[diagrams] Unexpected error:', error);
+    return res.status(500).json({ error: 'Unexpected server error while generating diagrams.' });
   }
 });
 
@@ -422,12 +546,19 @@ app.post('/api/viva/start', async (req, res) => {
       );
     }
 
+    const previousQuestions = await getPreviousVivaQuestionsForRepo(
+      saved.owner,
+      saved.repo,
+      req.user?.id || null
+    );
+
     const questions = await generateVivaQuestions({
       owner: saved.owner,
       repo: saved.repo,
       commitSha: saved.commit_sha,
       analysis: saved.analysis_json,
       filesAnalyzed: saved.files_analyzed,
+      previousQuestions,
     });
 
     const session = await createVivaSession({
@@ -441,7 +572,7 @@ app.post('/api/viva/start', async (req, res) => {
     return res.json({ session });
   } catch (error) {
     if (error instanceof AppError) {
-      if (error.statusCode >= 500) {
+      if (error.statusCode >= 400) {
         console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
@@ -520,7 +651,7 @@ app.post('/api/viva/:id/answer', async (req, res) => {
     return res.json({ session: updated, evaluation });
   } catch (error) {
     if (error instanceof AppError) {
-      if (error.statusCode >= 500) {
+      if (error.statusCode >= 400) {
         console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
@@ -562,7 +693,7 @@ app.post('/api/viva/:id/disagree', async (req, res) => {
     return res.json({ session: updated });
   } catch (error) {
     if (error instanceof AppError) {
-      if (error.statusCode >= 500) {
+      if (error.statusCode >= 400) {
         console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
@@ -594,7 +725,7 @@ app.post('/api/viva/:id/finish', async (req, res) => {
     return res.json({ session: updated });
   } catch (error) {
     if (error instanceof AppError) {
-      if (error.statusCode >= 500) {
+      if (error.statusCode >= 400) {
         console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
@@ -652,7 +783,7 @@ app.post('/api/improvements/generate', async (req, res) => {
     return res.json({ plan });
   } catch (error) {
     if (error instanceof AppError) {
-      if (error.statusCode >= 500) {
+      if (error.statusCode >= 400) {
         console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
@@ -714,7 +845,7 @@ app.post('/api/improvements/:id/recheck', async (req, res) => {
     });
   } catch (error) {
     if (error instanceof AppError) {
-      if (error.statusCode >= 500) {
+      if (error.statusCode >= 400) {
         console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
@@ -756,7 +887,7 @@ app.post('/api/improvements/:id/disagree', async (req, res) => {
     return res.json({ plan: updated });
   } catch (error) {
     if (error instanceof AppError) {
-      if (error.statusCode >= 500) {
+      if (error.statusCode >= 400) {
         console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
@@ -857,7 +988,7 @@ app.post('/api/planner/create', requireAuth, async (req, res) => {
     return res.json(created);
   } catch (error) {
     if (error instanceof AppError) {
-      if (error.statusCode >= 500) {
+      if (error.statusCode >= 400) {
         console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
@@ -889,7 +1020,7 @@ app.patch('/api/planner/tasks/:id', requireAuth, async (req, res) => {
     return res.json({ task: result.task });
   } catch (error) {
     if (error instanceof AppError) {
-      if (error.statusCode >= 500) {
+      if (error.statusCode >= 400) {
         console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
@@ -913,7 +1044,7 @@ app.delete('/api/planner/tasks/:id', requireAuth, async (req, res) => {
     return res.json({ ok: true });
   } catch (error) {
     if (error instanceof AppError) {
-      if (error.statusCode >= 500) {
+      if (error.statusCode >= 400) {
         console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });
@@ -946,7 +1077,7 @@ app.put('/api/reminders/settings', requireAuth, async (req, res) => {
     return res.json({ settings });
   } catch (error) {
     if (error instanceof AppError) {
-      if (error.statusCode >= 500) {
+      if (error.statusCode >= 400) {
         console.warn(`[analyze] ${error.statusCode}: ${error.message}`);
       }
       return res.status(error.statusCode).json({ error: error.message });

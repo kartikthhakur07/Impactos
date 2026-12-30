@@ -1,6 +1,6 @@
-const MAX_FILE_BYTES = 8 * 1024; // 8 KB per file
-const MAX_TOTAL_BYTES = 20 * 1024; // 20 KB total across all fetched files
-const MAX_FILES_TO_ANALYZE = 10;
+const MAX_FILE_BYTES = 5 * 1024; // 5 KB per file
+const MAX_TOTAL_BYTES = 12 * 1024; // 12 KB total across all fetched files (fits Groq free-tier TPM)
+const MAX_FILES_TO_ANALYZE = 7;
 
 const IGNORED_DIRS = [
   'node_modules/',
@@ -100,13 +100,20 @@ function checkGitHubRateLimit(response) {
   }
 }
 
-async function githubFetchJson(url) {
-  const response = await fetch(url, {
-    headers: {
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'Impactos-App',
-    },
-  });
+async function githubFetchJson(url, token = null) {
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'Impactos-App',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  let response = await fetch(url, { headers });
+  if (response.status === 401 && token) {
+    delete headers.Authorization;
+    response = await fetch(url, { headers });
+  }
 
   checkGitHubRateLimit(response);
   return response;
@@ -161,8 +168,8 @@ function scoreFileImportance(path) {
 /**
  * Fetches repo metadata, latest commit SHA, and filtered file list from GitHub.
  */
-export async function fetchRepoMetadataAndTree(owner, repo) {
-  const repoRes = await githubFetchJson(`https://api.github.com/repos/${owner}/${repo}`);
+export async function fetchRepoMetadataAndTree(owner, repo, token = null) {
+  const repoRes = await githubFetchJson(`https://api.github.com/repos/${owner}/${repo}`, token);
 
   if (repoRes.status === 404) {
     throw new AppError(
@@ -186,7 +193,8 @@ export async function fetchRepoMetadataAndTree(owner, repo) {
   }
 
   const commitRes = await githubFetchJson(
-    `https://api.github.com/repos/${owner}/${repo}/commits/${encodeURIComponent(defaultBranch)}`
+    `https://api.github.com/repos/${owner}/${repo}/commits/${encodeURIComponent(defaultBranch)}`,
+    token
   );
 
   if (commitRes.status === 409 || commitRes.status === 404) {
@@ -201,7 +209,8 @@ export async function fetchRepoMetadataAndTree(owner, repo) {
   const commitSha = commitData.sha;
 
   const treeRes = await githubFetchJson(
-    `https://api.github.com/repos/${owner}/${repo}/git/trees/${commitSha}?recursive=1`
+    `https://api.github.com/repos/${owner}/${repo}/git/trees/${commitSha}?recursive=1`,
+    token
   );
 
   if (!treeRes.ok) {
@@ -263,11 +272,95 @@ export async function fetchRepoMetadataAndTree(owner, repo) {
     allPaths: blobs.map((b) => b.path),
     selectedFiles: selected,
     skipped,
+    repoStats: await fetchExtraRepoStats(owner, repo, repoData, blobs, token),
     limits: {
       maxFileBytes: MAX_FILE_BYTES,
       maxTotalBytes: MAX_TOTAL_BYTES,
       maxFiles: MAX_FILES_TO_ANALYZE,
     },
+  };
+}
+
+function sanitizeHomepageUrl(raw) {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  const candidate = raw.trim().startsWith('http') ? raw.trim() : `https://${raw.trim()}`;
+  try {
+    const u = new URL(candidate);
+    if (u.protocol === 'https:' || u.protocol === 'http:') {
+      return u.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function safeGitHubJson(url, token = null) {
+  try {
+    const headers = {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'Impactos-App',
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    let res = await fetch(url, { headers });
+    if (res.status === 401 && token) {
+      delete headers.Authorization;
+      res = await fetch(url, { headers });
+    }
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  }
+}
+
+async function fetchExtraRepoStats(owner, repo, repoData, blobs, token = null) {
+  const [commitsData, prsData] = await Promise.all([
+    safeGitHubJson(`https://api.github.com/repos/${owner}/${repo}/commits?per_page=5`, token),
+    safeGitHubJson(`https://api.github.com/repos/${owner}/${repo}/pulls?state=closed&sort=updated&per_page=5`, token),
+  ]);
+
+  const recentCommits = Array.isArray(commitsData)
+    ? commitsData.map((c) => ({
+        sha: (c.sha || '').slice(0, 7),
+        message: (c.commit?.message || '').split('\n')[0],
+        author: c.commit?.author?.name || c.author?.login || 'Unknown',
+        date: c.commit?.author?.date || null,
+      }))
+    : [];
+
+  const recentPRs = Array.isArray(prsData)
+    ? prsData.map((pr) => ({
+        number: pr.number,
+        title: pr.title,
+        author: pr.user?.login || 'Unknown',
+        mergedAt: pr.merged_at || pr.closed_at || null,
+        url: pr.html_url,
+      }))
+    : [];
+
+  const topDirsSet = new Set();
+  for (const item of blobs) {
+    const parts = item.path.split('/');
+    if (parts.length > 1) {
+      topDirsSet.add(`${parts[0]}/`);
+    }
+  }
+
+  return {
+    homepage: sanitizeHomepageUrl(repoData.homepage),
+    description: repoData.description || '',
+    stars: repoData.stargazers_count || 0,
+    forks: repoData.forks_count || 0,
+    license: repoData.license?.name || null,
+    openIssues: repoData.open_issues_count ?? null,
+    closedIssues: null,
+    topDirectories: [...topDirsSet].slice(0, 15),
+    recentCommits,
+    recentPRs,
   };
 }
 

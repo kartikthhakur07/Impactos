@@ -44,6 +44,17 @@ function validateAnalysisJson(data, validPathsSet) {
   }
 
   assertNonEmptyString(data.summary, 'summary');
+  assertNonEmptyString(data.laymanThesis, 'laymanThesis');
+  assertNonEmptyString(data.readmeOverview, 'readmeOverview');
+
+  if (!Array.isArray(data.directoryLayout) || data.directoryLayout.length === 0) {
+    throw new AppError('AI reply was missing "directoryLayout". Please try again.', 502);
+  }
+  for (const dir of data.directoryLayout) {
+    assertNonEmptyString(dir?.folder, 'directoryLayout.folder');
+    assertNonEmptyString(dir?.purpose, 'directoryLayout.purpose');
+  }
+
   validateSectionItems(data.techStack, 'techStack', ['name', 'file', 'reason'], validPathsSet);
   validateSectionItems(
     data.architecture,
@@ -56,6 +67,12 @@ function validateAnalysisJson(data, validPathsSet) {
 
   return {
     summary: data.summary.trim(),
+    laymanThesis: data.laymanThesis.trim(),
+    readmeOverview: data.readmeOverview.trim(),
+    directoryLayout: data.directoryLayout.map((d) => ({
+      folder: d.folder.trim(),
+      purpose: d.purpose.trim(),
+    })),
     techStack: data.techStack.map((x) => ({
       name: x.name.trim(),
       file: x.file.trim(),
@@ -82,7 +99,7 @@ function validateAnalysisJson(data, validPathsSet) {
 
 export async function analyzeRepoWithGemini({ owner, repo, files, allPaths }) {
   const validPathsSet = new Set(allPaths);
-  const fileListPreview = allPaths.slice(0, 120).join('\n');
+  const fileListPreview = allPaths.slice(0, 50).join('\n');
 
   const filesXml = files
     .map(
@@ -102,7 +119,12 @@ export async function analyzeRepoWithGemini({ owner, repo, files, allPaths }) {
 
 Return ONLY valid JSON matching this exact structure:
 {
-  "summary": "2-3 sentence plain-English summary of what the project does.",
+  "summary": "2-3 sentence summary of what the project does.",
+  "laymanThesis": "3-4 sentences in simple everyday language (no jargon) explaining what this project is, who it helps, and the core idea behind it.",
+  "readmeOverview": "What the project does, how to install/run it, and how to contribute based on README.md and config files (like package.json, requirements.txt, or go.mod).",
+  "directoryLayout": [
+    { "folder": "src/ or client/ or server/", "purpose": "What this folder holds in this repo" }
+  ],
   "techStack": [
     { "name": "Technology name", "file": "exact/file/path", "reason": "How it is used here" }
   ],
@@ -118,8 +140,8 @@ Return ONLY valid JSON matching this exact structure:
 }
 
 Rules:
-- Include 2 to 6 items in each array.
-- Every item MUST name an exact file path from the repository.
+- Include 2 to 5 items in each array.
+- Every item in techStack, architecture, keyConcepts, and weakPoints MUST name an exact file path from <repository_file_list>.
 
 <repository_file_list>
 ${fileListPreview}
